@@ -288,7 +288,7 @@ local function collectFor(e: World.Entity)
 	local r2 = r * r
 	local c0x, c1x = math.floor((x - r) / CELL), math.floor((x + r) / CELL)
 	local c0z, c1z = math.floor((z - r) / CELL), math.floor((z + r) / CELL)
-	local userId = if e.player then e.player.UserId else 0
+	local userId = if e.player then e.player.UserId elseif e.isBot then -e.id else 0
 	for cx = c0x, c1x do
 		for cz = c0z, c1z do
 			local bucket = grid[cellKey(cx, cz)]
@@ -296,6 +296,9 @@ local function collectFor(e: World.Entity)
 				for _, o in bucket do
 					if (o.x - x) ^ 2 + (o.z - z) ^ 2 <= r2 then
 						if o.kind == "coin" then
+							if not e.player then
+								continue -- bots never take coins (D96): they stay for the players
+							end
 							removeOrb(o, userId)
 							World.hooks.addCoins(e, o.value) -- banked to the save at once (D38)
 							continue
@@ -477,7 +480,7 @@ function Pickups.init()
 		end
 		acc = 0
 		for _, e in World.entities do
-			if e.alive and e.player and e.root then
+			if e.alive and World.isFighter(e) and e.root then
 				collectFor(e)
 			end
 		end
@@ -524,6 +527,25 @@ function Pickups.cratePositions(): { Vector3 }
 	for _, c in Pickups.crates do
 		if c.alive then
 			table.insert(out, Vector3.new(c.x, 0, c.z))
+		end
+	end
+	return out
+end
+
+-- XP orbs (not coins or pods) within `radius` of a point, for roaming bots (D96).
+function Pickups.orbsNear(x: number, z: number, radius: number): { { x: number, z: number } }
+	local out = {}
+	local r2 = radius * radius
+	for cx = math.floor((x - radius) / CELL), math.floor((x + radius) / CELL) do
+		for cz = math.floor((z - radius) / CELL), math.floor((z + radius) / CELL) do
+			local bucket = grid[cellKey(cx, cz)]
+			if bucket then
+				for _, o in bucket do
+					if Config.Orbs[o.kind] and (o.x - x) ^ 2 + (o.z - z) ^ 2 <= r2 then
+						table.insert(out, { x = o.x, z = o.z })
+					end
+				end
+			end
 		end
 	end
 	return out

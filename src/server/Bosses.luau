@@ -740,7 +740,15 @@ function Bosses.init()
 						flow = MapFlow.wiped(flow, t)
 					end
 				end
-				local s, ev = MapFlow.tick(Config, flow, t, #Players:GetPlayers(), rng:NextNumber())
+				-- Bots count toward minPlayers, so a solo player still meets bosses (D96);
+				-- boss HP still counts humans only (spawnArenaBoss).
+				local robots = #Players:GetPlayers()
+				for _, e in World.entities do
+					if e.isBot then
+						robots += 1
+					end
+				end
+				local s, ev = MapFlow.tick(Config, flow, t, robots, rng:NextNumber())
 				flow = s
 				if ev then
 					onEvent(ev)

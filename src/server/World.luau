@@ -11,6 +11,8 @@ export type Entity = {
 	player: Player?,
 	isDummy: boolean,
 	isBoss: boolean?, -- Phase 4b (D74)
+	isBot: boolean?, -- a bot filling a quiet server (D96)
+	bot: any?, -- the Bots service's memory for it (skill, target, wander point, push)
 	hitBy: { [number]: boolean }?, -- boss: entity ids of everyone who damaged it
 	bossScale: number?,
 	bossMaxHp: number?,
@@ -92,6 +94,12 @@ function World.hitRadius(e: Entity, config): number
 	return if e.stats then e.stats.hitRadius else config.Robot.HitboxRadius
 end
 
+-- A robot that fights for itself and plays by the player rules: a player or a bot
+-- (D96). Dummies and bosses are not.
+function World.isFighter(e: Entity): boolean
+	return e.player ~= nil or e.isBot == true
+end
+
 -- Filled in by the services at boot (see init.server.luau).
 World.hooks = {} :: {
 	onKill: (victim: Entity, killer: Entity?) -> (),
@@ -108,6 +116,8 @@ World.hooks = {} :: {
 	addCoins: (e: Entity, amount: number) -> (),
 	bossDied: (e: Entity, x: number, z: number) -> (),
 	syncHp: (e: Entity) -> (),
+	pushBot: (e: Entity, px: number, pz: number) -> (), -- knockback on a bot (Bots, D96)
+	botDied: (e: Entity) -> (),
 }
 
 return World

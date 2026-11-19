@@ -107,6 +107,7 @@ local function attackRange(e: World.Entity): number
 	local c = Chassis.byId[e.chassisId] or Chassis.byId[Chassis.default]
 	return Stats.attackRange(Config, Upgrades.primaryFor(e.build.stacks) or c.primary, e.stats, e.build)
 end
+Match.attackRange = attackRange -- the Bots brain holds distance by it (D96)
 
 -- Stats, walk speed, HP clamp and the attributes clients read.
 function Match.refreshStats(e: World.Entity)
@@ -143,7 +144,8 @@ end
 
 local function setupModel(e: World.Entity, model: Model, color: Color3)
 	model:SetAttribute("EntityId", e.id)
-	model:SetAttribute("UserId", if e.player then e.player.UserId else 0)
+	-- Bots use minus their entity id, so client aim and orb lookups find them (D96).
+	model:SetAttribute("UserId", if e.player then e.player.UserId elseif e.isBot then -e.id else 0)
 	model:SetAttribute("DisplayName", e.name)
 	model:SetAttribute("Color", color)
 	model:SetAttribute("Protected", false)
@@ -379,7 +381,7 @@ local function onLevelChanged(e: World.Entity)
 end
 
 function Match.addXp(e: World.Entity, amount: number, source: string)
-	if not e.alive or not e.player or amount <= 0 then
+	if not e.alive or not World.isFighter(e) or amount <= 0 then
 		return
 	end
 	if e.comebackTarget and (source == "orb") then
@@ -464,7 +466,17 @@ local function onPick(player: Player, offerId: any, cardIndex: any)
 	if offerId ~= e.offer.id or cardIndex < 1 or cardIndex > #e.offer.cards then
 		return
 	end
-	local card = e.offer.cards[cardIndex]
+	Match.pickCard(e, cardIndex)
+end
+
+-- Takes card `index` (already checked) from the robot's offer. Players reach it
+-- through PickUpgrade, bots through the Bots service (D96).
+function Match.pickCard(e: World.Entity, index: number)
+	local offer = e.offer
+	if not offer or not offer.cards[index] then
+		return
+	end
+	local card = offer.cards[index]
 	e.offer = nil
 	e.pendingOffers -= 1
 	Match.applyCard(e, card)
@@ -487,7 +499,7 @@ function Match.onKill(victim: World.Entity, killer: World.Entity?)
 	if killer and killer ~= victim then
 		killerName = killer.name
 	end
-	if killer and killer ~= victim and killer.player then
+	if killer and killer ~= victim and World.isFighter(killer) then
 		Match.addXp(killer, Combat2D.killReward(victim.totalXp, victim.level, killer.level, Config.Death.KillShare, Config.Death.KillMinimum), "kill")
 	end
 
@@ -505,6 +517,22 @@ function Match.onKill(victim: World.Entity, killer: World.Entity?)
 		World.entities[victim.id] = nil
 		Remotes.KillFeed:FireAllClients(killerName, victim.name, victim.level)
 		World.hooks.bossDied(victim, x, z) -- rewards everyone who hit it (D39)
+		return
+	end
+	-- A bot (D96) drops its XP like a player (nothing in a boss arena, like a player)
+	-- and is gone; the Bots service decides whether a fresh one takes its place.
+	if victim.isBot then
+		if not Arena.isArena() then
+			local count, value = Combat2D.deathSpill(victim.totalXp, victim.level, Config.Death.SpillFraction)
+			if count > 0 then
+				Pickups.spill(x, z, count, value)
+			end
+		end
+		Remotes.KillFeed:FireAllClients(killerName, victim.name, victim.level)
+		World.hooks.removeHusk(victim)
+		victim.generation += 1
+		World.entities[victim.id] = nil
+		World.hooks.botDied(victim)
 		return
 	end
 
@@ -565,6 +593,7 @@ function Match.reviveFallen()
 end
 
 -- How many players are out of the boss fight, and how many are still in it.
+-- Humans only, even with bots (D96): a fight where every human is down must end.
 function Match.arenaHeadcount(): (number, number)
 	local down, up = 0, 0
 	for _, e in World.entities do
@@ -680,6 +709,45 @@ function Match.spawnBoss(def, x: number, z: number, maxHp: number): World.Entity
 	model:AddTag("Boss")
 	e.alive = true
 	return e
+end
+
+-- A bot (D96): a Level 0 robot on the dummy rig (an anchored root the Bots service
+-- moves), at a spawn point, with spawn protection. It plays by the player rules.
+function Match.spawnBot(name: string, chassisId: string): World.Entity
+	local e = newEntity(nil)
+	e.isDummy = false
+	e.isBot = true
+	e.name = name
+	e.chassisId = chassisId
+	e.build = emptyBuild(chassisId)
+	e.stats = Stats.compute(Config, e.build, 0)
+	e.visualScale = Stats.visualScale(Config, 0) * Stats.bodySize(e.build)
+	e.condition = Condition.new(e.stats.maxHp)
+	local x, z = Arena.findSpawn(e.rng, Pickups.cratePositions())
+	local model = RobotBuilder.buildDummy(x, z, e.build, e.visualScale, chassisId, 0)
+	model.Name = name
+	local color = randomColor(e.rng)
+	RobotBuilder.dress(model, e.build, color, e.visualScale, chassisId, 0)
+	World.entities[e.id] = e
+	setupModel(e, model, color)
+	Condition.set(e.condition, { hp = e.stats.maxHp })
+	Combat.syncHp(e)
+	protect(e)
+	e.alive = true
+	return e
+end
+
+-- Takes a bot out without a death (it warped out, or /bots off).
+function Match.removeBot(e: World.Entity)
+	e.alive = false
+	e.firing = false
+	e.generation += 1
+	World.hooks.removeHusk(e)
+	if e.model then
+		e.model:Destroy()
+	end
+	e.model, e.root, e.humanoid = nil, nil, nil
+	World.entities[e.id] = nil
 end
 
 -- Removes every debug dummy (the /clear command).
@@ -818,6 +886,11 @@ function Match.init()
 			local rows = {}
 			for player, e in World.byPlayer do
 				table.insert(rows, { name = e.name, score = e.score, level = e.level, userId = player.UserId })
+			end
+			for _, e in World.entities do
+				if e.isBot then -- named "[BOT] ...", so the board shows the tag (D96)
+					table.insert(rows, { name = e.name, score = e.score, level = e.level, userId = -e.id })
+				end
 			end
 			table.sort(rows, function(a, b)
 				return a.score > b.score

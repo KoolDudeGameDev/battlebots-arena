@@ -244,7 +244,7 @@ end
 
 -- Two players on the same side: everyone is in boss arenas (co-op, Q1).
 local function allies(a: World.Entity?, b: World.Entity): boolean
-	return a ~= nil and a ~= b and a.player ~= nil and b.player ~= nil and Arena.isArena()
+	return a ~= nil and a ~= b and World.isFighter(a) and World.isFighter(b) and Arena.isArena()
 end
 
 -- Every enemy robot (and optionally crate) as a hit target.
@@ -317,9 +317,10 @@ local function lineBlocked(x1: number, z1: number, x2: number, z2: number): bool
 end
 
 -- Knockback (D45): the owning client moves its own robot; Guard allows for it.
+-- Bots have no client: the Bots service moves them (D96).
 local function knock(target: World.Entity, fromX: number, fromZ: number, force: number, flip: number?)
 	local player = target.player
-	if not player or not target.alive or force <= 0 then
+	if not (player or target.isBot) or not target.alive or force <= 0 then
 		return
 	end
 	local x, z = World.position(target)
@@ -330,6 +331,10 @@ local function knock(target: World.Entity, fromX: number, fromZ: number, force: 
 		dx, dz, len = math.cos(a), math.sin(a), 1
 	end
 	local push = Combat2D.knockback(force, target.stats.scale, target.stats.mass)
+	if not player then
+		World.hooks.pushBot(target, dx / len * push, dz / len * push)
+		return
+	end
 	target.pushGrantAt = now()
 	target.pushRoom = push
 	Remotes.Knockback:FireClient(player, dx / len * push, dz / len * push, flip) -- flip = seconds airborne (Flipper)
@@ -409,8 +414,8 @@ end
 -- kill credit.
 function Combat.damage(target: World.Entity, amount: number, attacker: World.Entity?, splash: boolean, hx: number, hz: number)
 	local t = now()
-	-- Boss arenas are co-op (Q1): players can't hurt each other there.
-	if attacker and attacker ~= target and attacker.player and target.player and Arena.isArena() then
+	-- Boss arenas are co-op (Q1): players and bots can't hurt each other there.
+	if allies(attacker, target) then
 		return
 	end
 	local byOther = attacker ~= nil and attacker ~= target
@@ -1182,7 +1187,7 @@ local function stepProjectiles(dt: number, fields: { any })
 			endProjectile(i, p, true)
 			if hitBody and p.net then
 				local shielded = t < hitBody.e.shieldUntil or hitBody.e.god
-				if not shielded and not (Arena.isArena() and hitBody.e.player and owner and owner.player) then -- co-op arena: no nets on players
+				if not shielded and not allies(owner, hitBody.e) then -- co-op arena: no nets on players or bots
 					Combat.applyNet(hitBody.e, hx, hz, owner)
 				end
 			elseif hitBody then
@@ -1545,6 +1550,10 @@ local function tickSustain(e: World.Entity, t: number, dt: number)
 	end
 end
 
+-- What the AimUpdate/SetFiring/UseSkill remotes call, for bots (D96).
+Combat.setFiring = setFiring
+Combat.useSkill = useSkill
+
 -- Boot ------------------------------------------------------------------------
 
 -- A map swap (D81): every shot, Earth Wall and Spike Trap on the old map goes.
@@ -1663,7 +1672,7 @@ function Combat.init()
 			if not e.alive or not e.root then
 				continue
 			end
-			if e.player and t >= e.stunnedUntil then -- dummies never shoot back; flipped robots can't
+			if World.isFighter(e) and t >= e.stunnedUntil then -- dummies never shoot back; flipped robots can't
 				-- A weapon bug must not stop healing, regen and form changes (D72),
 				-- so errors are caught and reported once each.
 				local ok, err = pcall(firePrimary, e, t)
@@ -1688,8 +1697,9 @@ function Combat.init()
 			aimAcc = 0
 			local aims = {}
 			for _, e in World.entities do
-				if e.alive and e.player then
-					table.insert(aims, e.player.UserId)
+				if e.alive and World.isFighter(e) then
+					-- Keyed by the model's UserId attribute: minus the entity id for bots (D96).
+					table.insert(aims, if e.player then e.player.UserId else -e.id)
 					table.insert(aims, math.floor(e.aim * 1000) / 1000)
 				end
 			end
