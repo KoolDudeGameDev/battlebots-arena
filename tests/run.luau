@@ -38,6 +38,7 @@ local suites = {
 	require("./Contract.spec"),
 	require("./RobotMotion.spec"),
 	require("./BotFill.spec"),
+	require("./BotBrain.spec"),
 }
 
 for _, suite in suites do
