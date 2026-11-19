@@ -100,6 +100,12 @@ function World.isFighter(e: Entity): boolean
 	return e.player ~= nil or e.isBot == true
 end
 
+-- The UserId a bot's model and remotes use (D96). Studio test players are -1, -2...,
+-- so bots sit far below them.
+function World.botUserId(e: Entity): number
+	return -1000000 - e.id
+end
+
 -- Filled in by the services at boot (see init.server.luau).
 World.hooks = {} :: {
 	onKill: (victim: Entity, killer: Entity?) -> (),
@@ -118,6 +124,7 @@ World.hooks = {} :: {
 	syncHp: (e: Entity) -> (),
 	pushBot: (e: Entity, px: number, pz: number) -> (), -- knockback on a bot (Bots, D96)
 	botDied: (e: Entity) -> (),
+	dashBot: (e: Entity, distance: number) -> (), -- Dash and Boost on a bot (Bots, D96)
 }
 
 return World

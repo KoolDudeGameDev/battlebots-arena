@@ -288,7 +288,7 @@ local function collectFor(e: World.Entity)
 	local r2 = r * r
 	local c0x, c1x = math.floor((x - r) / CELL), math.floor((x + r) / CELL)
 	local c0z, c1z = math.floor((z - r) / CELL), math.floor((z + r) / CELL)
-	local userId = if e.player then e.player.UserId elseif e.isBot then -e.id else 0
+	local userId = if e.player then e.player.UserId elseif e.isBot then World.botUserId(e) else 0
 	for cx = c0x, c1x do
 		for cz = c0z, c1z do
 			local bucket = grid[cellKey(cx, cz)]

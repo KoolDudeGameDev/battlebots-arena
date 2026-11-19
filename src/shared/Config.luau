@@ -331,6 +331,8 @@ Config.Bots = {
 	orbSeek = 60, -- studs it will go for an XP orb while roaming
 	strafeEvery = 3, -- s between strafe direction changes
 	pushTime = 0.25, -- s a knockback push is spread over
+	stuckEvery = 3, -- s between stuck checks while roaming...
+	stuckMove = 2, -- ...moving less than this many studs picks a new wander point
 	names = { "Rivet", "Sprocket", "Bolt-7", "Gizmo", "Torque", "Piston", "Cog", "Ratchet", "Servo", "Widget", "Flux", "Clank", "Dynamo", "Gearbox", "Spanner", "Volt" },
 }
 

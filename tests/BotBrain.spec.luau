@@ -127,6 +127,29 @@ return function(test)
 		assert(sx == 0 and sz == 0, "no way out: stand still")
 	end)
 
+	test("steer gets out when it starts inside cover's padding", function()
+		-- The bot's centre is 1 stud from the box face, closer than its radius (2).
+		local map = { boxes = { { id = 1, cx = 6, cz = 0, ux = 1, uz = 0, hu = 1, hv = 3, h = 6 } }, circles = {}, lava = {} }
+		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 4, 0, 2, 1, 0)
+		assert(dx ~= 0 or dz ~= 0, "stuck next to cover")
+		assert(not MapQuery.inCover(map, 4 + dx * 8, dz * 8, 2), "ends clear of the cover")
+	end)
+
+	test("steer backs out of a pocket", function()
+		-- Walls ahead and on both sides; only the way back is open.
+		local map = {
+			boxes = {
+				{ id = 1, cx = 6, cz = 0, ux = 1, uz = 0, hu = 1, hv = 10, h = 6 },
+				{ id = 2, cx = 0, cz = 6, ux = 1, uz = 0, hu = 7, hv = 1, h = 6 },
+				{ id = 3, cx = 0, cz = -6, ux = 1, uz = 0, hu = 7, hv = 1, h = 6 },
+			},
+			circles = {},
+			lava = {},
+		}
+		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		assert(dx < -0.9, `didn't turn back: {dx}, {dz}`)
+	end)
+
 	local function decide(m: any, seen: { any }, orbs: { any }?, roll: number?): any
 		return BotBrain.decide(Config, MapQuery, emptyMap(), nil, m, seen, {}, orbs or {}, 10, roll or 0.5, always)
 	end
@@ -149,6 +172,8 @@ return function(test)
 		assert(i.moveX > 0 and i.firing == false)
 		local j = decide(me({ melee = true, range = 8, targetId = 1, targetSince = 9 }), { robot(1, 9, 0) })
 		assert(j.firing == true, "in reach")
+		local k = decide(me({ melee = true, range = 8, targetId = 1, targetSince = 9 }), { robot(1, 4, 0) })
+		assert(k.moveX == 0 and k.moveZ == 0 and k.firing, "touching: stops pushing but keeps hitting")
 	end)
 
 	test("decide: reaction time gates firing", function()

@@ -35,6 +35,7 @@ World.hooks.setSmall = Match.setSmall
 World.hooks.removeHusk = Combat.removeHusk
 World.hooks.pushBot = Bots.pushBot
 World.hooks.botDied = Bots.botDied
+World.hooks.dashBot = Bots.dashBot
 World.hooks.addCoins = function(e, amount)
 	if e.player then
 		Profiles.addCoins(e.player, amount)

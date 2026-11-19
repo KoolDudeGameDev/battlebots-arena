@@ -224,14 +224,24 @@ local function spawnProjectile(owner: World.Entity, x: number, z: number, angle:
 	owner.liveProjectiles += 1
 end
 
+-- A robot's ground velocity. A bot's root is anchored (no physics velocity), so the
+-- Bots service records how far it moved (D96).
+local function velocity(e: World.Entity, root: BasePart): (number, number)
+	if e.isBot and e.bot then
+		return e.bot.vx or 0, e.bot.vz or 0
+	end
+	local v = root.AssemblyLinearVelocity
+	return v.X, v.Z
+end
+
 -- How fast a robot is moving, as a fraction of its top speed (for kiting inaccuracy).
 local function speedFraction(e: World.Entity): number
 	local root = e.root
 	if not root then
 		return 0
 	end
-	local v = root.AssemblyLinearVelocity
-	return math.sqrt(v.X * v.X + v.Z * v.Z) / math.max(1, e.stats.speed)
+	local vx, vz = velocity(e, root)
+	return math.sqrt(vx * vx + vz * vz) / math.max(1, e.stats.speed)
 end
 
 -- Targets ---------------------------------------------------------------------
@@ -1010,8 +1020,7 @@ local function mountRobot(e: World.Entity): MountFire.Robot
 	if e.root then
 		local look = e.root.CFrame.LookVector
 		facing = math.atan2(look.Z, look.X)
-		local v = e.root.AssemblyLinearVelocity
-		vx, vz = v.X, v.Z
+		vx, vz = velocity(e, e.root)
 	end
 	return {
 		x = x,
@@ -1298,6 +1307,9 @@ local function useSkill(e: World.Entity)
 			return
 		end
 		Combat.consumeDash(e)
+		if e.isBot then
+			World.hooks.dashBot(e, Config.Skills.skl_dash.distance) -- a player's client moves itself
+		end
 	elseif skill == "skl_shield" then
 		if t < e.skillReadyAt then
 			return
@@ -1366,6 +1378,9 @@ local function useSkill(e: World.Entity)
 			e.skillReadyAt = t + B.boost.cooldown
 			e.dashGrantAt = t
 			World.hooks.markDirty(e)
+			if e.isBot then
+				World.hooks.dashBot(e, B.boost.distance)
+			end
 			return
 		end
 		local S = Config.Skills.skl_bomb
@@ -1698,8 +1713,8 @@ function Combat.init()
 			local aims = {}
 			for _, e in World.entities do
 				if e.alive and World.isFighter(e) then
-					-- Keyed by the model's UserId attribute: minus the entity id for bots (D96).
-					table.insert(aims, if e.player then e.player.UserId else -e.id)
+					-- Keyed by the model's UserId attribute (World.botUserId for bots, D96).
+					table.insert(aims, if e.player then e.player.UserId else World.botUserId(e))
 					table.insert(aims, math.floor(e.aim * 1000) / 1000)
 				end
 			end

@@ -18,9 +18,11 @@ function BotFill.wanted(target: number, humans: number): number
 	return math.max(0, target - humans)
 end
 
--- One fill step. `staying` = bots not told to leave plus respawns waiting. Returns the
--- new state and "add", "remove" or nil. While `frozen` (a boss arena) nothing changes.
-function BotFill.decide(cfg: any, s: State, t: number, humans: number, staying: number, target: number, frozen: boolean): (State, string?)
+-- One fill step. `staying` = bots not told to leave plus respawns waiting; `leaving` =
+-- bots told to leave that are still in. Returns the new state and "add", "remove",
+-- "unmark" (keep a leaving bot instead of adding one) or nil. While `frozen` (a boss
+-- arena) nothing changes.
+function BotFill.decide(cfg: any, s: State, t: number, humans: number, staying: number, leaving: number, target: number, frozen: boolean): (State, string?)
 	if frozen then
 		return s, nil
 	end
@@ -32,6 +34,9 @@ function BotFill.decide(cfg: any, s: State, t: number, humans: number, staying: 
 	local want = BotFill.wanted(target, humans)
 	if staying > want then
 		return n, "remove"
+	end
+	if staying < want and leaving > 0 then
+		return n, "unmark" -- no new bot while one on its way out can simply stay
 	end
 	if staying < want and t >= n.refillAt and t >= n.lastJoinAt + B.joinEvery then
 		n.lastJoinAt = t

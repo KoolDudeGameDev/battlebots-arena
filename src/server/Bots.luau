@@ -107,17 +107,26 @@ local function fillTick(t: number)
 			end
 		end
 	end
-	local staying = #pending
+	local staying, leaving = #pending, 0
 	local bots = botList()
 	for _, e in bots do
-		if not e.bot.leavingAt then
+		if e.bot.leavingAt then
+			leaving += 1
+		else
 			staying += 1
 		end
 	end
 	local act
-	fill, act = BotFill.decide(Config, fill, t, #Players:GetPlayers(), staying, targetOverride or B.target, frozen)
+	fill, act = BotFill.decide(Config, fill, t, #Players:GetPlayers(), staying, leaving, targetOverride or B.target, frozen)
 	if act == "add" then
 		spawnOne(t)
+	elseif act == "unmark" then
+		for _, e in bots do
+			if e.bot.leavingAt then
+				e.bot.leavingAt = nil -- it stays after all
+				break
+			end
+		end
 	elseif act == "remove" then
 		if #pending > 0 then
 			table.remove(pending) -- a respawn that hasn't happened yet goes first
@@ -144,6 +153,13 @@ local function think(e: World.Entity, t: number, bots: { World.Entity })
 	local map, broken = Arena.map(), Arena.broken
 	if b.map ~= map or (x - b.wanderX) ^ 2 + (z - b.wanderZ) ^ 2 < 36 then
 		newWander(e)
+	end
+	-- Stuck watchdog: barely moved in stuckEvery s while roaming, so try somewhere else.
+	if t >= (b.stuckCheckAt or 0) then
+		if b.mood == "roam" and b.stuckX and (x - b.stuckX) ^ 2 + (z - b.stuckZ) ^ 2 < B.stuckMove ^ 2 then
+			newWander(e)
+		end
+		b.stuckX, b.stuckZ, b.stuckCheckAt = x, z, t + B.stuckEvery
 	end
 
 	local arena = Arena.isArena()
@@ -203,7 +219,10 @@ local function think(e: World.Entity, t: number, bots: { World.Entity })
 	if intent.useSkill then
 		Combat.useSkill(e) -- checks the cooldown itself
 	end
-	b.moveX, b.moveZ = intent.moveX, intent.moveZ
+	b.moveX, b.moveZ, b.mood = intent.moveX, intent.moveZ, intent.mood
+	if intent.mood == "roam" and intent.moveX == 0 and intent.moveZ == 0 then
+		newWander(e) -- no way toward this point: pick another
+	end
 
 	-- Cards: a moment of "thinking", then a weighted pick.
 	if e.offer then
@@ -226,7 +245,7 @@ local function tick(t: number)
 			continue
 		end
 		local b = e.bot
-		if b.leavingAt and t >= b.leavingAt and t - calmSince(e) >= B.calmFor then
+		if b.leavingAt and t >= b.leavingAt and t - calmSince(e) >= B.calmFor and not Arena.isArena() then
 			local x, z = World.position(e)
 			Remotes.Effect:FireAllClients("death", x, z, 3) -- a small puff, no kill feed
 			Match.removeBot(e)
@@ -245,6 +264,7 @@ end
 local function move(e: World.Entity, t: number, dt: number)
 	local b = e.bot
 	local root = e.root
+	b.vx, b.vz = 0, 0 -- what Combat reads as its velocity (the anchored root has none)
 	if not root or t < e.stunnedUntil then
 		return -- flipped: Combat's flip animation owns the root
 	end
@@ -265,6 +285,18 @@ local function move(e: World.Entity, t: number, dt: number)
 	if MapQuery.inCover(map, nx, nz, r, Arena.broken) and not MapQuery.inCover(map, p.X, p.Z, r, Arena.broken) then
 		return -- anchored parts ignore physics, so cover is checked by hand
 	end
+	-- Nor robots: never step into one (it would sit inside a bot, or shove a player).
+	for _, o in World.entities do
+		if o ~= e and o.alive and o.root then
+			local ox, oz = World.position(o)
+			local reach = (r + World.hitRadius(o, Config)) ^ 2
+			local now2, next2 = (p.X - ox) ^ 2 + (p.Z - oz) ^ 2, (nx - ox) ^ 2 + (nz - oz) ^ 2
+			if next2 < reach and next2 < now2 then
+				return
+			end
+		end
+	end
+	b.vx, b.vz = (nx - p.X) / dt, (nz - p.Z) / dt
 	local pos = Vector3.new(nx, p.Y, nz)
 	local face = if b.moveX ~= 0 or b.moveZ ~= 0 then Vector3.new(b.moveX, 0, b.moveZ) else root.CFrame.LookVector
 	root.CFrame = CFrame.lookAt(pos, pos + face)
@@ -276,6 +308,20 @@ function Bots.pushBot(e: World.Entity, px: number, pz: number)
 	if b then
 		b.pushX, b.pushZ, b.pushUntil = px, pz, now() + B.pushTime
 	end
+end
+
+-- Dash and the Bomber core's Boost on a bot (Combat.useSkill): a push of `distance`
+-- studs along the way it is driving (or aiming, if standing still).
+function Bots.dashBot(e: World.Entity, distance: number)
+	local b = e.bot
+	if not b then
+		return
+	end
+	local dx, dz = b.moveX, b.moveZ
+	if dx == 0 and dz == 0 then
+		dx, dz = math.cos(e.aim), math.sin(e.aim)
+	end
+	Bots.pushBot(e, dx * distance, dz * distance)
 end
 
 -- A bot died (Match.onKill). One that wasn't leaving comes back as a fresh bot after
@@ -298,7 +344,11 @@ function Bots.init()
 		local t = now()
 		for _, e in World.entities do
 			if e.isBot and e.alive and e.bot then
-				move(e, t, dt)
+				local ok, err = pcall(move, e, t, dt) -- one bot's error must not freeze the rest
+				if not ok and not reported[tostring(err)] then
+					reported[tostring(err)] = true
+					warn("[Bots] move error for", e.name, err)
+				end
 			end
 		end
 		acc += dt

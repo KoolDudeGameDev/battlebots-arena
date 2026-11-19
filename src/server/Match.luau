@@ -144,8 +144,8 @@ end
 
 local function setupModel(e: World.Entity, model: Model, color: Color3)
 	model:SetAttribute("EntityId", e.id)
-	-- Bots use minus their entity id, so client aim and orb lookups find them (D96).
-	model:SetAttribute("UserId", if e.player then e.player.UserId elseif e.isBot then -e.id else 0)
+	-- Bots use World.botUserId, so client aim and orb lookups find them (D96).
+	model:SetAttribute("UserId", if e.player then e.player.UserId elseif e.isBot then World.botUserId(e) else 0)
 	model:SetAttribute("DisplayName", e.name)
 	model:SetAttribute("Color", color)
 	model:SetAttribute("Protected", false)
@@ -889,7 +889,7 @@ function Match.init()
 			end
 			for _, e in World.entities do
 				if e.isBot then -- named "[BOT] ...", so the board shows the tag (D96)
-					table.insert(rows, { name = e.name, score = e.score, level = e.level, userId = -e.id })
+					table.insert(rows, { name = e.name, score = e.score, level = e.level, userId = World.botUserId(e) })
 				end
 			end
 			table.sort(rows, function(a, b)

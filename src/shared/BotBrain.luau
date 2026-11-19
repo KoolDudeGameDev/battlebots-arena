@@ -93,11 +93,13 @@ end
 -- What the bot does this think tick. aim follows math.atan2(dz, dx) (as Bosses.face).
 export type Intent = { moveX: number, moveZ: number, aim: number, firing: boolean, useSkill: boolean, targetId: number?, mood: string }
 
--- Tried in order when the way ahead is blocked (degrees off the wanted direction).
-local TURNS = { 0, 30, -30, 60, -60, 90, -90 }
+-- Tried in order when the way ahead is blocked (degrees off the wanted direction);
+-- the last three back out of pockets.
+local TURNS = { 0, 30, -30, 60, -60, 90, -90, 135, -135, 180 }
 
 -- The wanted direction, or the first turn off it that is free of cover and lava for
--- probe studs; 0, 0 when every way is blocked.
+-- probe studs; 0, 0 when every way is blocked. A bot whose centre is already inside
+-- cover's padding (it grew a size, or was shoved) takes any way that ends clear of it.
 function BotBrain.steer(cfg: any, mq: any, map: any, broken: { [number]: boolean }?, x: number, z: number, r: number, dirX: number, dirZ: number): (number, number)
 	local len = math.sqrt(dirX * dirX + dirZ * dirZ)
 	if len < 1e-6 then
@@ -105,12 +107,16 @@ function BotBrain.steer(cfg: any, mq: any, map: any, broken: { [number]: boolean
 	end
 	local ux, uz = dirX / len, dirZ / len
 	local probe = cfg.Bots.probe
+	local hemmed = mq.inCover(map, x, z, r, broken)
 	for _, deg in TURNS do
 		local a = math.rad(deg)
 		local c, s = math.cos(a), math.sin(a)
 		local dx, dz = ux * c - uz * s, ux * s + uz * c
 		local ex, ez = x + dx * probe, z + dz * probe
-		if mq.blockedAt(map, x, z, ex, ez, r, broken) == nil and not mq.inLava(map, ex, ez) then
+		local free = if hemmed
+			then mq.blockedAt(map, x, z, ex, ez, 0, broken) == nil and not mq.inCover(map, ex, ez, r, broken)
+			else mq.blockedAt(map, x, z, ex, ez, r, broken) == nil
+		if free and not mq.inLava(map, ex, ez) then
 			return dx, dz
 		end
 	end
@@ -163,7 +169,11 @@ function BotBrain.decide(
 		else
 			mood = "fight"
 			local hold = B.holdRange * me.range
-			if me.melee or dist > hold + B.holdSlack then
+			if me.melee then
+				if dist > me.r + target.r + 1 then -- touching: stop, never drive into it
+					mx, mz = ux, uz
+				end
+			elseif dist > hold + B.holdSlack then
 				mx, mz = ux, uz
 			elseif dist < hold - B.holdSlack then
 				mx, mz = -ux, -uz
