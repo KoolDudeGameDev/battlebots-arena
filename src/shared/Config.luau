@@ -302,6 +302,37 @@ Config.Coins = {
 	chest = { hp = 200, size = 5, radius = 3.2, pieces = { 5, 10 }, respawn = { 120, 180 }, zones = { "middle", "centre" } },
 }
 
+-- Bot fill (D96): while a server has a human, bots fill it to `target` robots. They
+-- join one every joinEvery s, refill refillDelay s after a human leaves, and a bot
+-- told to leave goes at its next death or warps out after leaveAfter s once it has
+-- been calmFor s out of a fight. Brain: low/high are the values at the lowest and
+-- highest skill roll; ranges are fractions of the robot's attack range.
+Config.Bots = {
+	target = 8,
+	joinEvery = 2,
+	leaveAfter = 60,
+	calmFor = 5,
+	refillDelay = 15,
+	thinkEvery = 0.1,
+	skill = { min = 0.3, max = 0.8 },
+	aimError = { low = 12, high = 4 }, -- degrees either side
+	reaction = { low = 0.6, high = 0.25 }, -- s on a new target before it fires
+	fleeHp = 0.3,
+	holdRange = 0.7, -- ranged robots keep this fraction of their range
+	holdSlack = 4, -- studs either side of the hold distance before moving
+	sightRange = 1.3, -- sees enemies within this fraction of its range
+	maxOnOneHuman = 2,
+	levelGap = 10, -- never starts a fight with a human more levels below than this
+	targetHold = 2, -- s before it may switch to a nearer target
+	cardThink = { min = 1, max = 3 },
+	cardOwnedWeight = 3, -- cards that stack on the build are this much likelier
+	probe = 8, -- studs ahead it checks for cover and lava
+	orbSeek = 60, -- studs it will go for an XP orb while roaming
+	strafeEvery = 3, -- s between strafe direction changes
+	pushTime = 0.25, -- s a knockback push is spread over
+	names = { "Rivet", "Sprocket", "Bolt-7", "Gizmo", "Torque", "Piston", "Cog", "Ratchet", "Servo", "Widget", "Flux", "Clank", "Dynamo", "Gearbox", "Spanner", "Volt" },
+}
+
 -- Bosses (Phase 4b, D39, D74). One at a time, every every[1]-[2] s while at least
 -- minPlayers are in, after a `warning`. Everyone who hit it gets the same reward;
 -- more scatters on the ground. Its hazard then runs for hazardDuration s.
