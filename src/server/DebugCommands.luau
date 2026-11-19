@@ -20,6 +20,7 @@ local Combat = require(script.Parent.Combat)
 local Pickups = require(script.Parent.Pickups)
 local Profiles = require(script.Parent.Profiles)
 local Bosses = require(script.Parent.Bosses)
+local Bots = require(script.Parent.Bots)
 
 local DebugCommands = {}
 
@@ -30,6 +31,7 @@ local HELP = {
 	"/god — toggle taking no damage",
 	"/dummy — target robot  ·  /dummy armor — with 3 armor stacks  ·  /dummy 5 — five in a row",
 	"/clear — remove all dummies",
+	"/bots 20 — fill to 20 robots  ·  /bots off — bots leave  ·  /bots — back to normal (8)",
 	"/heal — full health  ·  /hurt 40 — take 40 damage",
 	"/pod health | regen | armor | fortify — drop a booster pod in front of you",
 	"/robot rookie | brawler | scorcher | bombard | bomber — swap your robot (drops gear it can't use)",
@@ -115,6 +117,23 @@ end
 
 handlers["/clear"] = function()
 	Match.removeDummies()
+end
+
+-- Bot fill target (D96): /bots n fills to n robots, /bots off sends them away.
+handlers["/bots"] = function(e: World.Entity, arg: string?)
+	if arg == nil then
+		Bots.setTarget(nil)
+		notify(e, `Bots: back to {Config.Bots.target} robots`)
+	elseif arg == "off" then
+		Bots.setTarget(0)
+		notify(e, "Bots: leaving (each warps out once out of a fight)")
+	else
+		local n = tonumber(arg)
+		if n then
+			Bots.setTarget(math.clamp(math.floor(n), 0, 20))
+			notify(e, `Bots: filling to {math.clamp(math.floor(n), 0, 20)} robots`)
+		end
+	end
 end
 
 handlers["/robot"] = function(e: World.Entity, arg: string?)

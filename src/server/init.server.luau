@@ -16,6 +16,7 @@ local Combat = require(script.Combat)
 local Match = require(script.Match)
 local Profiles = require(script.Profiles)
 local Bosses = require(script.Bosses)
+local Bots = require(script.Bots)
 local DebugCommands = require(script.DebugCommands)
 
 World.hooks.onKill = Match.onKill
@@ -32,6 +33,8 @@ World.hooks.syncHp = Combat.syncHp
 World.hooks.spawnPod = Pickups.spawnPod
 World.hooks.setSmall = Match.setSmall
 World.hooks.removeHusk = Combat.removeHusk
+World.hooks.pushBot = Bots.pushBot
+World.hooks.botDied = Bots.botDied
 World.hooks.addCoins = function(e, amount)
 	if e.player then
 		Profiles.addCoins(e.player, amount)
@@ -46,4 +49,5 @@ Combat.init()
 Profiles.init()
 Bosses.init()
 DebugCommands.init()
+Bots.init() -- fills the server once a player is in (D96)
 Match.init() -- last: starts spawning players
