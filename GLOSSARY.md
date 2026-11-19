@@ -56,3 +56,17 @@ _Avoid_: Primary, gun
 **Mount**:
 An extra weapon from an upgrade card, fixed on the hull, that works on its own: guns pick a target in front, melee mounts hit what they touch, traps drop as you drive, and the Shield Generator only guards.
 _Avoid_: Attachment, turret, secondary
+
+### Who is in the arena
+
+**Player**:
+A person in the server, driving their own robot from their client.
+_Avoid_: User, human (fine in talk, but code says player)
+
+**Bot**:
+A robot the server drives to fill a quiet server up to 8 robots (D96). It plays by the player rules (levels, cards, weapons, XP) but never earns coins, is never saved, and carries "[BOT]" in its name.
+_Avoid_: NPC, AI, dummy (a dummy is a debug target that never moves or shoots)
+
+**Dummy**:
+A debug target robot from `/dummy` that stands still and never shoots back.
+_Avoid_: Bot, NPC
