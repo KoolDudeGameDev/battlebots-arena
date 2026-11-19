@@ -1,6 +1,7 @@
 -- Bot brain (D96): who a bot fights, how it picks cards, how it steers and moves.
 local Config = require("../src/shared/Config")
 local BotBrain = require("../src/shared/BotBrain")
+local MapQuery = require("../src/shared/MapQuery")
 
 local function always(): boolean
 	return true
@@ -77,6 +78,10 @@ return function(test)
 		assert(BotBrain.chooseTarget(Config, me({ targetId = 1, targetSince = 7 }), seen, {}, 10, always) == 2)
 	end)
 
+	test("target: melee robots still see a fight coming (minSight)", function()
+		assert(BotBrain.chooseTarget(Config, me({ range = 8, melee = true }), { robot(1, 30, 0) }, {}, 10, always) == 1)
+	end)
+
 	test("pickCard prefers cards the build already has", function()
 		local cards = { { id = "a" }, { id = "b" }, { id = "c" } } -- weights 1, 3, 1
 		local stacks = { b = 1 }
@@ -87,5 +92,92 @@ return function(test)
 		for _, roll in { 0, 0.5, 0.999 } do
 			assert(BotBrain.pickCard(Config, { { id = "x" } }, {}, roll) == 1)
 		end
+	end)
+
+	-- Steering and decide ------------------------------------------------------
+
+	local function emptyMap(): any
+		return { boxes = {}, circles = {}, lava = {} }
+	end
+
+	local function near(a: number, b: number, eps: number): boolean
+		return math.abs(a - b) <= eps
+	end
+
+	test("steer goes straight when clear", function()
+		local dx, dz = BotBrain.steer(Config, MapQuery, emptyMap(), nil, 0, 0, 2, 1, 0)
+		assert(near(dx, 1, 1e-9) and near(dz, 0, 1e-9), `got {dx}, {dz}`)
+	end)
+
+	test("steer turns around cover", function()
+		local map = { boxes = { { id = 1, cx = 6, cz = 0, ux = 1, uz = 0, hu = 1, hv = 3, h = 6 } }, circles = {}, lava = {} }
+		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		assert(not (near(dx, 1, 1e-6) and near(dz, 0, 1e-6)), "didn't turn")
+		assert(near(dx * dx + dz * dz, 1, 1e-6), "unit length")
+		assert(MapQuery.blockedAt(map, 0, 0, dx * 8, dz * 8, 2) == nil, "the new way is clear")
+	end)
+
+	test("steer never returns a direction into lava or cover", function()
+		local map = { boxes = {}, circles = {}, lava = { { id = 1, cx = 8, cz = 0, ux = 1, uz = 0, hu = 4, hv = 20 } } }
+		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		assert(near(dx * dx + dz * dz, 1, 1e-6), "found a way")
+		assert(not MapQuery.inLava(map, dx * 8, dz * 8), `steered into lava: {dx}, {dz}`)
+		local ringed = { boxes = {}, circles = {}, lava = { { id = 1, cx = 0, cz = 0, ux = 1, uz = 0, hu = 20, hv = 20 } } }
+		local sx, sz = BotBrain.steer(Config, MapQuery, ringed, nil, 0, 0, 2, 1, 0)
+		assert(sx == 0 and sz == 0, "no way out: stand still")
+	end)
+
+	local function decide(m: any, seen: { any }, orbs: { any }?, roll: number?): any
+		return BotBrain.decide(Config, MapQuery, emptyMap(), nil, m, seen, {}, orbs or {}, 10, roll or 0.5, always)
+	end
+
+	test("decide: low HP flees", function()
+		local i = decide(me({ hp = 20 }), { robot(1, 30, 0) })
+		assert(i.mood == "flee" and i.moveX < 0, `{i.mood} {i.moveX}`)
+	end)
+
+	test("decide: ranged holds its distance", function()
+		local m = me({ range = 50 }) -- holds 35 +- 4
+		assert(decide(m, { robot(1, 20, 0) }).moveX < 0, "backs off")
+		assert(decide(m, { robot(1, 60, 0) }).moveX > 0, "closes in")
+		local i = decide(m, { robot(1, 35, 0) })
+		assert(i.mood == "fight" and math.abs(i.moveZ) > math.abs(i.moveX), "strafes")
+	end)
+
+	test("decide: melee closes in", function()
+		local i = decide(me({ melee = true, range = 8 }), { robot(1, 20, 0) })
+		assert(i.moveX > 0 and i.firing == false)
+		local j = decide(me({ melee = true, range = 8, targetId = 1, targetSince = 9 }), { robot(1, 9, 0) })
+		assert(j.firing == true, "in reach")
+	end)
+
+	test("decide: reaction time gates firing", function()
+		local fresh = decide(me({ skill = 0.3, targetId = 1, targetSince = 10 }), { robot(1, 20, 0) })
+		assert(fresh.firing == false, "too soon")
+		local ready = decide(me({ skill = 0.3, targetId = 1, targetSince = 9 }), { robot(1, 20, 0) })
+		assert(ready.firing == true)
+		local switched = decide(me({ skill = 0.8, targetId = 5, targetSince = 0 }), { robot(1, 20, 0) })
+		assert(switched.targetId == 1 and switched.firing == false, "a new target restarts the clock")
+	end)
+
+	test("decide: aim error follows skill", function()
+		local good = decide(me({ skill = 0.8 }), { robot(1, 20, 0) }, nil, 1)
+		assert(near(good.aim, math.rad(4), 1e-6), "best aim " .. good.aim)
+		local poor = decide(me({ skill = 0.3 }), { robot(1, 20, 0) }, nil, 0)
+		assert(near(poor.aim, -math.rad(12), 1e-6), "worst aim " .. poor.aim)
+	end)
+
+	test("decide: skill fires when ready and close", function()
+		local m = { targetId = 1, targetSince = 9, skillReady = true }
+		assert(decide(me(m), { robot(1, 20, 0) }).useSkill == true)
+		m.skillReady = false
+		assert(decide(me(m), { robot(1, 20, 0) }).useSkill == false)
+	end)
+
+	test("decide: roam goes for orbs, then the wander point", function()
+		local i = decide(me(), {}, { { x = 10, z = 0 } })
+		assert(i.mood == "roam" and i.moveX > 0 and i.firing == false)
+		local j = decide(me({ wanderX = 0, wanderZ = -50 }), {})
+		assert(j.moveZ < 0)
 	end)
 end
