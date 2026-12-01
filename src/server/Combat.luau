@@ -194,7 +194,55 @@ local function endProtection(e: World.Entity)
 	end
 end
 
+-- How far along the line (0..1) the first Earth Wall or husk is, each grown by pad, or nil.
+local function wallsAt(x1: number, z1: number, x2: number, z2: number, pad: number): number?
+	local best: number? = nil
+	for _, w in walls do
+		local ht = Combat2D.segmentOBB(x1, z1, x2, z2, w.cx, w.cz, w.ux, w.uz, w.halfU + pad, w.halfV + pad)
+		if ht and (best == nil or ht < best) then
+			best = ht
+		end
+	end
+	return best
+end
+
+-- How far along the line (0..1) the first cover or Earth Wall is, or nil if clear.
+local function blockedAt(x1: number, z1: number, x2: number, z2: number): number?
+	local cover, wall = Arena.blockedAt(x1, z1, x2, z2, 0), wallsAt(x1, z1, x2, z2, 0)
+	if cover and wall then
+		return math.min(cover, wall)
+	end
+	return cover or wall
+end
+
+-- Is the straight line between two points blocked by cover or an Earth Wall?
+local function lineBlocked(x1: number, z1: number, x2: number, z2: number): boolean
+	return blockedAt(x1, z1, x2, z2) ~= nil
+end
+
+-- Where a shot starts. A muzzle sits a few studs in front of the robot, so pressed
+-- against thin cover or an Earth Wall it pokes out the far side. Then the shot starts
+-- just short of what is in the way (a shot's radius plus a hair), so its first step
+-- hits it: wall damage, and a rocket's splash on the shooter's side.
+local function muzzle(owner: World.Entity, x: number, z: number, radius: number): (number, number)
+	if not owner.root then
+		return x, z
+	end
+	local cx, cz = World.position(owner)
+	local t = blockedAt(cx, cz, x, z)
+	local dx, dz = x - cx, z - cz
+	local len = math.sqrt(dx * dx + dz * dz)
+	if t == nil or len < 1e-6 then
+		return x, z
+	end
+	local along = math.max(0, t * len - radius - 0.05)
+	return cx + dx / len * along, cz + dz / len * along
+end
+
 local function spawnProjectile(owner: World.Entity, x: number, z: number, angle: number, speed: number, range: number, damage: number, radius: number, code: number, opts: { [string]: any }?)
+	if not (opts and opts.bounced) then -- a ricochet bounce starts at its hit point
+		x, z = muzzle(owner, x, z, radius)
+	end
 	nextProjectileId += 1
 	local p: Projectile = {
 		id = nextProjectileId,
@@ -304,26 +352,6 @@ local function nearestTarget(selfId: number, x: number, z: number, range: number
 		return best.x, best.z
 	end
 	return nil, nil
-end
-
--- How far along the line (0..1) the first cover or Earth Wall is, or nil if clear.
-local function blockedAt(x1: number, z1: number, x2: number, z2: number): number?
-	local best: number? = nil
-	local function take(ht: number?)
-		if ht and (best == nil or ht < best) then
-			best = ht
-		end
-	end
-	take(Arena.blockedAt(x1, z1, x2, z2, 0))
-	for _, w in walls do
-		take(Combat2D.segmentOBB(x1, z1, x2, z2, w.cx, w.cz, w.ux, w.uz, w.halfU, w.halfV))
-	end
-	return best
-end
-
--- Is the straight line between two points blocked by cover or an Earth Wall?
-local function lineBlocked(x1: number, z1: number, x2: number, z2: number): boolean
-	return blockedAt(x1, z1, x2, z2) ~= nil
 end
 
 -- Knockback (D45): the owning client moves its own robot; Guard allows for it.
@@ -672,6 +700,8 @@ end
 
 -- Splash and ricochet ---------------------------------------------------------
 
+-- Cover and Earth Walls shelter what is behind them from the blast. A shot that hits
+-- cover explodes a shot's radius out from it, so its own side still takes the splash.
 local function splash(p: Projectile, owner: World.Entity?, x: number, z: number, directId: number?, directCrate: number?)
 	local r = p.splashRadius :: number
 	local dmg = p.splashDamage :: number
@@ -682,7 +712,7 @@ local function splash(p: Projectile, owner: World.Entity?, x: number, z: number,
 			local ex, ez = World.position(e)
 			local dist = math.sqrt((ex - x) ^ 2 + (ez - z) ^ 2)
 			local hr = World.hitRadius(e, Config)
-			if dist <= r + hr then
+			if dist <= r + hr and not lineBlocked(x, z, ex, ez) then
 				local falloff = Combat2D.splashFactor(math.max(0, dist - hr), r, edge)
 				Combat.damage(e, dmg * falloff, owner, true, ex, ez)
 				knock(e, x, z, (p.knockback or 0) * falloff)
@@ -696,7 +726,7 @@ local function splash(p: Projectile, owner: World.Entity?, x: number, z: number,
 		end
 	end
 	for _, c in Pickups.crates do
-		if c.alive and c.id ~= directCrate and (c.x - x) ^ 2 + (c.z - z) ^ 2 <= (r + c.radius) ^ 2 then
+		if c.alive and c.id ~= directCrate and (c.x - x) ^ 2 + (c.z - z) ^ 2 <= (r + c.radius) ^ 2 and not lineBlocked(x, z, c.x, c.z) then
 			Pickups.damageCrate(c, dmg, owner)
 		end
 	end
@@ -732,6 +762,7 @@ end
 -- Laser (D67): an instant straight beam that hits the first robot or crate,
 -- and stops at cover.
 local function fireBeam(e: World.Entity, ox: number, oz: number, angle: number, range: number, damage: number)
+	ox, oz = muzzle(e, ox, oz, 0)
 	local ex, ez = ox + math.cos(angle) * range, oz + math.sin(angle) * range
 	local bestT = blockedAt(ox, oz, ex, ez)
 	local best: Target? = nil
@@ -806,6 +837,7 @@ local function fireGun(e: World.Entity, kind: string, w)
 end
 
 -- Brawler: every robot (and crate) in the front arc takes a hit and a shove.
+-- Neither melee swing reaches through cover or an Earth Wall.
 -- Sledgehammer overhead smash (D71): clients swing it 180 degrees over the top (the
 -- `counter` attribute), and the hit lands `windup` s later on an area of the
 -- ground in front, in the aim direction. Range stacks reach further.
@@ -825,7 +857,7 @@ local function smash(e: World.Entity, w, damage: number, areaRadius: number, cou
 		local r = areaRadius * s.scale * s.rangeMult
 		Remotes.Effect:FireAllClients("slam", cx, cz, r)
 		for _, tg in targets(e.id, true) do
-			if (tg.x - cx) ^ 2 + (tg.z - cz) ^ 2 <= (r + tg.r) ^ 2 then
+			if (tg.x - cx) ^ 2 + (tg.z - cz) ^ 2 <= (r + tg.r) ^ 2 and not lineBlocked(x, z, tg.x, tg.z) then
 				if tg.e then
 					Combat.damage(tg.e, damage, e, true, tg.x, tg.z)
 					knock(tg.e, cx, cz, w.knockback)
@@ -843,7 +875,7 @@ local function swingSaw(e: World.Entity, w)
 	local reach = w.reach * s.scale * s.rangeMult + World.hitRadius(e, Config) -- Range stacks = longer reach (D71)
 	local half = math.rad(w.arcDegrees / 2)
 	for _, tg in targets(e.id, true) do
-		if Combat2D.inArc(x, z, e.aim, half, reach, tg.x, tg.z, tg.r) then
+		if Combat2D.inArc(x, z, e.aim, half, reach, tg.x, tg.z, tg.r) and not lineBlocked(x, z, tg.x, tg.z) then
 			if tg.e then
 				Combat.damage(tg.e, w.damage * s.damageMult, e, false, tg.x, tg.z)
 				knock(tg.e, x, z, w.knockback)
@@ -1077,6 +1109,9 @@ local function fireMounts(e: World.Entity, t: number)
 			projectileCap = Config.Combat.ProjectileCapPerPlayer,
 			rocketCount = Stats.rocketCount(rank),
 			geom = Combat2D,
+			clear = function(x1, z1, x2, z2)
+				return not lineBlocked(x1, z1, x2, z2)
+			end,
 		})
 		if fired then
 			fireReady(e, weaponId, rate, t)
@@ -1343,7 +1378,7 @@ local function useSkill(e: World.Entity)
 		for _, tg in targets(e.id, false) do
 			local v = tg.e
 			-- Bosses are far too heavy to flip (D78).
-			if v and not v.isBoss and t >= v.stunnedUntil and Combat2D.inArc(x, z, e.aim, half, reach, tg.x, tg.z, tg.r) then
+			if v and not v.isBoss and t >= v.stunnedUntil and Combat2D.inArc(x, z, e.aim, half, reach, tg.x, tg.z, tg.r) and not lineBlocked(x, z, tg.x, tg.z) then
 				v.rootedUntil = math.max(v.rootedUntil, t + flipTime)
 				v.stunnedUntil = math.max(v.stunnedUntil, t + flipTime)
 				knock(v, x, z, S.knockback, flipTime)
@@ -1570,6 +1605,43 @@ end
 -- What the AimUpdate/SetFiring/UseSkill remotes call, for bots (D96).
 Combat.setFiring = setFiring
 Combat.useSkill = useSkill
+
+-- Bots see and drive round Earth Walls and Bomber husks, not just map cover (D35, D96).
+Combat.lineBlocked = lineBlocked
+Combat.wallsAt = wallsAt
+
+-- How far (x, z) is from a wall's edge; negative inside it.
+local function wallDistance(w: Wall, x: number, z: number): number
+	local dx, dz = x - w.cx, z - w.cz
+	local du = math.abs(dx * w.ux + dz * w.uz) - w.halfU
+	local dv = math.abs(-dx * w.uz + dz * w.ux) - w.halfV
+	if du < 0 and dv < 0 then
+		return math.max(du, dv)
+	end
+	return math.sqrt(math.max(du, 0) ^ 2 + math.max(dv, 0) ^ 2)
+end
+
+-- Is a robot of radius r at (x, z) touching an Earth Wall or husk?
+function Combat.inWall(x: number, z: number, r: number): boolean
+	for _, w in walls do
+		if wallDistance(w, x, z) <= r then
+			return true
+		end
+	end
+	return false
+end
+
+-- Would a step from (x, z) to (nx, nz) take a robot of radius r into, or deeper into,
+-- an Earth Wall or husk? Sliding along one or backing away is fine.
+function Combat.wallStepBlocked(x: number, z: number, nx: number, nz: number, r: number): boolean
+	for _, w in walls do
+		local d = wallDistance(w, nx, nz)
+		if d < r and d < wallDistance(w, x, z) then
+			return true
+		end
+	end
+	return false
+end
 
 -- Boot ------------------------------------------------------------------------
 

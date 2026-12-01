@@ -37,6 +37,21 @@ local function now(): number
 	return Workspace:GetServerTimeNow()
 end
 
+-- The map as a bot's steering sees it: cover plus Earth Walls and Bomber husks (D35),
+-- so it turns round them in every mood instead of stopping dead against one.
+local SeeWalls: any = table.clone(MapQuery)
+function SeeWalls.blockedAt(map: any, x1: number, z1: number, x2: number, z2: number, pad: number, broken: { [number]: boolean }?): (number?, string?)
+	local t, kind = MapQuery.blockedAt(map, x1, z1, x2, z2, pad, broken)
+	local wall = Combat.wallsAt(x1, z1, x2, z2, pad)
+	if wall and (t == nil or wall < t) then
+		return wall, "wall"
+	end
+	return t, kind
+end
+function SeeWalls.inCover(map: any, x: number, z: number, margin: number, broken: { [number]: boolean }?): boolean
+	return MapQuery.inCover(map, x, z, margin, broken) or Combat.inWall(x, z, margin)
+end
+
 local function botList(): { World.Entity }
 	local out = {}
 	for _, e in World.entities do
@@ -204,9 +219,9 @@ local function think(e: World.Entity, t: number, bots: { World.Entity })
 		wanderZ = b.wanderZ,
 	}
 	local function clear(x1: number, z1: number, x2: number, z2: number): boolean
-		return MapQuery.blockedAt(map, x1, z1, x2, z2, 0, broken) == nil
+		return not Combat.lineBlocked(x1, z1, x2, z2) -- cover, Earth Walls and husks
 	end
-	local intent = BotBrain.decide(Config, MapQuery, map, broken, me, seen, claims, Pickups.orbsNear(x, z, B.orbSeek), t, e.rng:NextNumber(), clear)
+	local intent = BotBrain.decide(Config, SeeWalls, map, broken, me, seen, claims, Pickups.orbsNear(x, z, B.orbSeek), t, e.rng:NextNumber(), clear)
 
 	if intent.targetId ~= b.targetId then
 		b.targetId, b.targetSince = intent.targetId, t
@@ -284,6 +299,9 @@ local function move(e: World.Entity, t: number, dt: number)
 	local map, r = Arena.map(), World.hitRadius(e, Config)
 	if MapQuery.inCover(map, nx, nz, r, Arena.broken) and not MapQuery.inCover(map, p.X, p.Z, r, Arena.broken) then
 		return -- anchored parts ignore physics, so cover is checked by hand
+	end
+	if Combat.wallStepBlocked(p.X, p.Z, nx, nz, r) then
+		return -- Earth Walls and husks block robots too (D35), even one already touching
 	end
 	-- Nor robots: never step into one (it would sit inside a bot, or shove a player).
 	for _, o in World.entities do

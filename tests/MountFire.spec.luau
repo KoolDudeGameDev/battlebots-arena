@@ -31,6 +31,9 @@ local function ctx(key: string, targets, over: { [string]: any }?)
 		projectileCap = Config.Combat.ProjectileCapPerPlayer,
 		rocketCount = Stats.rocketCount(rank),
 		geom = Combat2D,
+		clear = (over and over.clear) or function()
+			return true
+		end,
 	}
 	return c
 end
@@ -167,6 +170,31 @@ return function(test)
 		local reach = 2 + W.sidesaw.reach
 		local fired, a = MountFire.fire("sidesaw", ctx("sidesaw", { bot(-(reach + 1), 0), crate(1, 0), bot(0, 20) }))
 		assert(fired and #a == 1 and a[1].target == 1 and a[1].knockback == nil)
+	end)
+
+	-- Cover and Earth Walls stop melee mounts: nothing on the far side is hit.
+	test("mount fire: horns and the Vertical Saw never hit through cover", function()
+		local behindCover = function(_x1: number, _z1: number, _x2: number, z2: number): boolean
+			return z2 < 0 -- cover sits between the robot and anything at z >= 0
+		end
+		local reach = 2 + W.spikeram.reach
+		local _, a = MountFire.fire("spikeram", ctx("spikeram", { bot(reach * 0.9, 0.5), bot(reach * 0.9, -0.5) }, { clear = behindCover }))
+		assert(#a == 1 and a[1].target == 2, "horns: only the robot in clear sight")
+		local wall = MountFire.fire("spikeram", ctx("spikeram", { bot(reach * 0.9, 0.5) }, { clear = behindCover }))
+		assert(not wall, "horns into a wall alone do nothing")
+		local sreach = 2 + W.sidesaw.reach
+		local _, s = MountFire.fire("sidesaw", ctx("sidesaw", { bot(0, sreach), bot(0, -sreach) }, { clear = behindCover }))
+		assert(#s == 1 and s[1].target == 2, "saw: only the robot in clear sight")
+	end)
+
+	test("mount fire: Shock Coil lightning never starts or jumps through cover (D99)", function()
+		local behindCover = function(_x1: number, _z1: number, _x2: number, z2: number): boolean
+			return z2 < 0 -- cover sits between everything and anything at z >= 0
+		end
+		local _, a = MountFire.fire("shock", ctx("shock", { bot(4, 1), bot(8, -1) }, { clear = behindCover, rank = 5 }))
+		local hits = only(a, "hit")
+		assert(#hits == 1 and hits[1].target == 2, "the nearer robot is behind cover: start on the clear one, no jump back")
+		assert(not MountFire.fire("shock", ctx("shock", { bot(4, 1) }, { clear = behindCover })), "nothing in clear sight")
 	end)
 
 	test("mount fire: Spike Traps drop behind the way you move, only while moving", function()

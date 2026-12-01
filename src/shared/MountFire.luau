@@ -33,6 +33,7 @@ export type Context = {
 	projectileCap: number,
 	rocketCount: number, -- Rocket Pod rockets at this rank
 	geom: any, -- Combat2D (inArc)
+	clear: (x1: number, z1: number, x2: number, z2: number) -> boolean, -- no cover or Earth Wall between
 }
 
 -- kind: "shot" (a projectile), "hit" (damage on targets[target], knocked back by
@@ -140,7 +141,8 @@ local railgun = gun(function(c, angle, x, z, range)
 end)
 
 -- Shock Coil: the nearest target in the arc, then jumps to the nearest ones left
--- (any direction), weaker each jump. +1 jump at ranks 3 and 5.
+-- (any direction), weaker each jump. +1 jump at ranks 3 and 5. No bolt passes
+-- through cover or an Earth Wall (D99).
 local function shock(c: Context): (boolean, { Action })
 	local d, r = c.def, c.robot
 	local out: { Action } = {}
@@ -158,7 +160,7 @@ local function shock(c: Context): (boolean, { Action })
 				continue
 			end
 			local dist = math.sqrt((tg.x - fromX) ^ 2 + (tg.z - fromZ) ^ 2) - tg.r
-			if dist <= reach and dist < bestD then
+			if dist <= reach and dist < bestD and c.clear(fromX, fromZ, tg.x, tg.z) then
 				best, bestD = i, dist
 			end
 		end
@@ -175,6 +177,7 @@ local function shock(c: Context): (boolean, { Action })
 end
 
 -- Minotaur Horns: robots in the front arc within reach, while you drive; tossed back.
+-- Neither melee mount reaches through cover or an Earth Wall.
 local function spikeram(c: Context): (boolean, { Action })
 	local d, r = c.def, c.robot
 	if r.speedFraction < d.minSpeedFraction or not r.hasRoot then
@@ -183,7 +186,7 @@ local function spikeram(c: Context): (boolean, { Action })
 	local reach = r.hitRadius + d.reach * r.scale
 	local out: { Action } = {}
 	for i, tg in c.targets do
-		if not tg.crate and c.geom.inArc(r.x, r.z, r.facing, math.rad(d.arcDegrees / 2), reach, tg.x, tg.z, tg.r) then
+		if not tg.crate and c.geom.inArc(r.x, r.z, r.facing, math.rad(d.arcDegrees / 2), reach, tg.x, tg.z, tg.r) and c.clear(r.x, r.z, tg.x, tg.z) then
 			table.insert(out, { kind = "hit", target = i, amount = c.damage, knockback = d.knockback })
 		end
 	end
@@ -196,7 +199,7 @@ local function sidesaw(c: Context): (boolean, { Action })
 	local reach = r.hitRadius + c.def.reach * r.scale
 	local out: { Action } = {}
 	for i, tg in c.targets do
-		if not tg.crate and (tg.x - r.x) ^ 2 + (tg.z - r.z) ^ 2 <= (reach + tg.r) ^ 2 then
+		if not tg.crate and (tg.x - r.x) ^ 2 + (tg.z - r.z) ^ 2 <= (reach + tg.r) ^ 2 and c.clear(r.x, r.z, tg.x, tg.z) then
 			table.insert(out, { kind = "hit", target = i, amount = c.damage })
 		end
 	end
