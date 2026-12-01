@@ -475,7 +475,7 @@ Config.Hazards = {
 
 -- Bomber forms (D70): HP left after detonating (fraction of max, if higher), and the
 -- HP fraction that rebuilds the bombs and makes it big again. The small form heals
--- smallRegenPerSecond of max HP per second, the one exception to D33 (D80).
+-- smallRegenPerSecond of max HP per second (D80, D98), instead of the auto heal (D97).
 -- D84 redesign (11-bomber-redesign.md):
 --   pressure: fills from damage the big shell absorbs and robots it nets; drains after a lull.
 --   blast: centre damage from min (0 Pressure) to max (100); marked robots take more and
@@ -487,7 +487,7 @@ Config.Hazards = {
 Config.Bomber = {
 	hpAfter = 0.35,
 	rebuildAt = 0.6,
-	smallRegenPerSecond = 0.01,
+	smallRegenPerSecond = 0.03, -- D98: 25% to 60% in about 8 s (was 1%, D80)
 	pressure = { perDamage = 1 / 3, perNet = 10, drain = 3, drainDelay = 5 },
 	blast = { min = 150, max = 400, markedBonus = 0.3, knockdown = 0.6, bossFactor = 0.6 },
 	plating = 0.15,
@@ -498,7 +498,14 @@ Config.Bomber = {
 	cards = { meshWiden = 0.25, valveDrain = 0.5, valveNet = 5, shapedRadius = 0.12, hotFuse = 0.55, markedExtra = 3, markedScrap = 0.25 },
 }
 
--- Health never regenerates (D33), except the small Bomber (D80). Armor comes only from the Armor Plating card.
+-- Auto heal (D97, replaces D33's "health never regenerates"): a player's or bot's robot
+-- heals once it has taken no damage for healDelay s. The small Bomber keeps its own heal (D80).
+Config.Health = {
+	healDelay = 4, -- seconds since the last hit that reached armor or health
+	healPerSecond = 0.01, -- fraction of max HP
+}
+
+-- Armor comes only from the Armor Plating card (and built-in chassis armor).
 Config.Armor = {
 	firstStack = 30,
 	perStack = 20,

@@ -115,6 +115,7 @@ return function(test)
 		assert(B.hpAfter == 0.35 and B.rebuildAt == 0.6)
 		assert(B.reclaim.hold == 1.5 and B.husk.life == 25 and B.husk.hpFraction == 0.25)
 		local secs = (B.rebuildAt - B.hpAfter) / B.smallRegenPerSecond
-		assert(secs >= 24 and secs <= 26, "passive rebuild takes " .. secs .. " s")
+		assert(B.smallRegenPerSecond == 0.03, "3% a second (D98)")
+		assert(secs >= 8 and secs <= 9, "passive rebuild takes " .. secs .. " s")
 	end)
 end

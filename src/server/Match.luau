@@ -436,7 +436,7 @@ function Match.applyCard(e: World.Entity, card)
 		end
 	elseif id == "fb_supply" then
 		local x, z = World.position(e)
-		World.hooks.spawnPod("health", x + 4, z) -- health only comes from the map (D33)
+		World.hooks.spawnPod("health", x + 4, z) -- a health pack on the map, on top of the auto heal (D97)
 	elseif id == "fb_reinforce" then
 		b.stacks[id] = (b.stacks[id] or 0) + 1
 		Condition.heal(e.condition, Config.StatPerStack.fb_reinforce_hp, math.huge)

@@ -32,6 +32,7 @@ export type Limits = {
 	maxGuard: number,
 	deflectChance: number,
 	armorRegenDelay: number,
+	autoHeal: boolean?, -- players' and bots' robots heal when out of the fight (D97)
 }
 
 export type Hit = {
@@ -146,7 +147,8 @@ function Condition.hit(s: State, h: Hit, limits: Limits, cfg: any): HitResult
 end
 
 -- One frame of recovery and burn: front shield and armor regen after their delays,
--- Armor Pod and Fortify expiry, Regen Pod healing, burn in BurnTick-sized chunks.
+-- Armor Pod and Fortify expiry, Regen Pod healing, auto heal (D97), burn in
+-- BurnTick-sized chunks.
 function Condition.tick(s: State, t: number, dt: number, limits: Limits, cfg: any): TickResult
 	local r: TickResult = { hpChanged = false, armorChanged = false, guardChanged = false, bonusExpired = false, burning = false, burnDamage = 0, burnSourceId = nil }
 	local G = cfg.Weapons.shieldgen
@@ -168,6 +170,11 @@ function Condition.tick(s: State, t: number, dt: number, limits: Limits, cfg: an
 	end
 	if t < s.regenUntil and s.hp < limits.maxHp then
 		s.hp = math.min(limits.maxHp, s.hp + s.regenRate * dt)
+		r.hpChanged = true
+	end
+	local H = cfg.Health
+	if limits.autoHeal and s.hp > 0 and s.hp < limits.maxHp and t - s.lastHitAt >= H.healDelay then
+		s.hp = math.min(limits.maxHp, s.hp + limits.maxHp * H.healPerSecond * dt)
 		r.hpChanged = true
 	end
 	r.burning = t < s.burnUntil

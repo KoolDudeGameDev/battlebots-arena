@@ -415,6 +415,8 @@ local function limitsOf(e: World.Entity): Condition.Limits
 		maxGuard = guardMax(e),
 		deflectChance = e.stats.deflectChance,
 		armorRegenDelay = Config.Armor.regenDelayByChassis[e.chassisId] or Config.Armor.regenDelay,
+		-- D97: players and bots, not bosses or dummies; the small Bomber heals its own way (D80).
+		autoHeal = World.isFighter(e) and not e.build.small,
 	}
 end
 
@@ -1473,8 +1475,8 @@ local function useSkill(e: World.Entity)
 	end
 end
 
--- Armor regen, Regen Pod healing, Armor Pod expiry and burn. Health itself
--- never regenerates (D33), except the small Bomber (D80).
+-- Armor regen, Regen Pod healing, auto heal (D97), Armor Pod expiry and burn.
+-- The small Bomber heals its own way (D80).
 -- The core becomes the shell again (D84): reclaimed husk or healed to rebuildAt.
 local function rebuildShell(e: World.Entity, reclaimed: boolean)
 	local B = Config.Bomber
@@ -1506,7 +1508,7 @@ local function tickBomber(e: World.Entity, t: number, dt: number)
 	end
 	local hp = e.condition.hp
 	if hp > 0 and hp < e.stats.maxHp then
-		-- The core heals itself, the one exception to D33 (D80).
+		-- The core heals itself (D80, D98) instead of the auto heal (D97).
 		Condition.heal(e.condition, e.stats.maxHp * B.smallRegenPerSecond * dt, e.stats.maxHp)
 		syncHp(e)
 	end

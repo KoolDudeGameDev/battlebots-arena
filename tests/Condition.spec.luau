@@ -183,6 +183,52 @@ return function(test)
 		assert(not Condition.tick(s, 21, 1, LIMITS, Config).hpChanged, "over")
 	end)
 
+	-- Auto heal (D97): after Health.healDelay s without a hit, healPerSecond of max HP a second.
+	test("condition: auto heal waits healDelay after the last hit", function()
+		local H = Config.Health
+		local s = Condition.new(100)
+		s.hp, s.lastHitAt = 50, 10
+		local L = limits({ autoHeal = true } :: any)
+		local early = Condition.tick(s, 10 + H.healDelay - 0.1, 1, L, Config)
+		assert(s.hp == 50 and not early.hpChanged, "no heal before the delay")
+		local late = Condition.tick(s, 10 + H.healDelay, 1, L, Config)
+		assert(late.hpChanged and near(s.hp, 50 + 100 * H.healPerSecond), tostring(s.hp))
+	end)
+
+	test("condition: auto heal is 4 s and 1% of max HP a second", function()
+		assert(Config.Health.healDelay == 4 and Config.Health.healPerSecond == 0.01)
+	end)
+
+	test("condition: auto heal stops at max HP, and is off without the limit", function()
+		local s = Condition.new(200)
+		s.hp = 199.9
+		Condition.tick(s, 100, 1, limits({ maxHp = 200, autoHeal = true } :: any), Config)
+		assert(s.hp == 200, tostring(s.hp))
+		local off = Condition.new(100)
+		off.hp = 50
+		assert(not Condition.tick(off, 100, 1, LIMITS, Config).hpChanged and off.hp == 50, "bosses and dummies never auto heal")
+	end)
+
+	test("condition: a hit the front shield takes whole never restarts the auto heal wait", function()
+		local L = limits({ autoHeal = true, maxGuard = 50 } :: any)
+		local s = Condition.new(100)
+		s.hp, s.guardHp, s.lastHitAt = 80, 50, 0
+		local r = Condition.hit(s, hit(10, { t = 20, fromFront = true }), L, Config)
+		assert(r.stage == "guarded" and s.lastHitAt == 0, "the shield took it")
+		assert(Condition.tick(s, 21, 1, L, Config).hpChanged and s.hp > 80, "still healing")
+	end)
+
+	test("condition: a new hit restarts the auto heal wait, a dead robot never heals", function()
+		local L = limits({ autoHeal = true } :: any)
+		local s = Condition.new(100)
+		s.hp = 80
+		Condition.hit(s, hit(10, { t = 20 }), L, Config)
+		assert(not Condition.tick(s, 23, 1, L, Config).hpChanged, "hit at 20, still waiting at 23")
+		local dead = Condition.new(100)
+		dead.hp = 0
+		assert(not Condition.tick(dead, 100, 1, L, Config).hpChanged and dead.hp == 0)
+	end)
+
 	test("condition: burn lands in chunks for its source, then stops", function()
 		local s = Condition.new(100)
 		Condition.ignite(s, 13, 8, 42)

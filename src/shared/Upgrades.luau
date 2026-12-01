@@ -76,7 +76,7 @@ local list: { Def } = {
 	{ id = "bmb_marked", name = "Marked for Demolition", category = "Modifier", rarity = "Rare", weight = 4, max = 2, minLevel = 6, tags = { "offense" }, text = "Marks last 3 s longer; Scrap Cannon +25% on marked robots", requiresTag = "bomber" },
 
 	-- Used only when the normal pool cannot fill three cards. Never capped.
-	-- Health only comes from the map (D33), so this drops a health pack rather than healing.
+	-- This drops a health pack rather than healing (D33; the auto heal, D97, is separate).
 	{ id = "fb_supply", name = "Supply Drop", category = "Fallback", rarity = "Fallback", weight = 1, max = math.huge, minLevel = 1, tags = {}, text = "Drops a health pack beside you" },
 	{ id = "fb_reinforce", name = "Reinforce", category = "Fallback", rarity = "Fallback", weight = 1, max = math.huge, minLevel = 1, tags = {}, text = "+5 max HP, +2% damage" },
 	{ id = "fb_cache", name = "Scrap Cache", category = "Fallback", rarity = "Fallback", weight = 1, max = math.huge, minLevel = 1, tags = {}, text = "+30% of this level's XP" },
