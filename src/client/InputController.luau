@@ -49,16 +49,43 @@ local function mouseAim(root: BasePart): number?
 	return math.atan2(hit.Z - p.Z, hit.X - p.X)
 end
 
--- Nearest enemy robot in range, else the nearest crate (mobile auto-fire).
+-- The robots you may aim at: not yourself, not a protected one, and in a boss arena not
+-- another player or bot (everyone is on the same side there).
+local function enemies(): { Model }
+	local coop = string.sub(Workspace:GetAttribute("Map") or "", 1, 6) == "arena_"
+	local out = {}
+	for _, model in CollectionService:GetTagged("Robot") do
+		local ally = coop and (model:GetAttribute("UserId") or 0) ~= 0
+		if model ~= player.Character and model:IsA("Model") and not model:GetAttribute("Protected") and not ally then
+			table.insert(out, model)
+		end
+	end
+	return out
+end
+
+local sight = RaycastParams.new()
+sight.FilterType = Enum.RaycastFilterType.Include
+local BEHIND_COVER = 1000 -- counts as this many studs further away
+
+-- Nearest enemy robot in range, one in plain sight first, else the nearest crate (mobile
+-- auto-fire).
 local function softAim(root: BasePart): number?
 	local p = root.Position
 	local bestAngle, bestD = nil, math.huge
-	for _, model in CollectionService:GetTagged("Robot") do
-		if model ~= player.Character and model:IsA("Model") and not model:GetAttribute("Protected") then
-			local r = model.PrimaryPart
-			if r then
-				local d = (r.Position - p).Magnitude
-				if d < SOFT_AIM_RANGE and d < bestD then
+	local arena = Workspace:FindFirstChild("Arena")
+	sight.FilterDescendantsInstances = if arena then { arena } else {}
+	-- As far as your weapon reaches, when that is further than a Blaster.
+	local reach = (player.Character :: Model):GetAttribute("AttackRange") :: number?
+	local range = math.max(SOFT_AIM_RANGE, reach or 0)
+	for _, model in enemies() do
+		local r = model.PrimaryPart
+		if r then
+			local d = (r.Position - p).Magnitude
+			if d < range and d < bestD then
+				if Workspace:Raycast(p, r.Position - p, sight) then
+					d += BEHIND_COVER
+				end
+				if d < bestD then
 					bestAngle, bestD = math.atan2(r.Position.Z - p.Z, r.Position.X - p.X), d
 				end
 			end
@@ -86,16 +113,9 @@ local LOCK_DEGREES = 7
 local function lockOn(root: BasePart, aim: number): (Model?, number?)
 	local me = player.Character
 	local reach = (me and me:GetAttribute("AttackRange")) or SOFT_AIM_RANGE
-	local coop = string.sub(Workspace:GetAttribute("Map") or "", 1, 6) == "arena_" -- players are allies here
 	local p = root.Position
 	local best: Model?, bestAngle: number?, bestScore = nil, nil, math.huge
-	for _, model in CollectionService:GetTagged("Robot") do
-		if model == me or not model:IsA("Model") or model:GetAttribute("Protected") then
-			continue
-		end
-		if coop and (model:GetAttribute("UserId") or 0) ~= 0 then
-			continue
-		end
+	for _, model in enemies() do
 		local r = model.PrimaryPart
 		if not r then
 			continue

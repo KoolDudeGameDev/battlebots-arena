@@ -37,19 +37,20 @@ local function now(): number
 	return Workspace:GetServerTimeNow()
 end
 
--- The map as a bot's steering sees it: cover plus Earth Walls and Bomber husks (D35),
--- so it turns round them in every mood instead of stopping dead against one.
+-- The map as a bot's steering sees it: cover plus Earth Walls, Bomber husks (D35) and
+-- crates (D105), so it turns round them in every mood instead of stopping dead against one.
 local SeeWalls: any = table.clone(MapQuery)
 function SeeWalls.blockedAt(map: any, x1: number, z1: number, x2: number, z2: number, pad: number, broken: { [number]: boolean }?): (number?, string?)
 	local t, kind = MapQuery.blockedAt(map, x1, z1, x2, z2, pad, broken)
-	local wall = Combat.wallsAt(x1, z1, x2, z2, pad)
-	if wall and (t == nil or wall < t) then
-		return wall, "wall"
+	for _, other in { Combat.wallsAt(x1, z1, x2, z2, pad) or 2, Pickups.cratesAt(x1, z1, x2, z2, pad) or 2 } do
+		if other < (t or 2) then
+			t, kind = other, "wall"
+		end
 	end
 	return t, kind
 end
 function SeeWalls.inCover(map: any, x: number, z: number, margin: number, broken: { [number]: boolean }?): boolean
-	return MapQuery.inCover(map, x, z, margin, broken) or Combat.inWall(x, z, margin)
+	return MapQuery.inCover(map, x, z, margin, broken) or Combat.inWall(x, z, margin) or Pickups.crateAt(x, z, margin) ~= nil
 end
 
 local function botList(): { World.Entity }
@@ -107,6 +108,7 @@ local function spawnOne(t: number)
 		pushX = 0,
 		pushZ = 0,
 		pushUntil = 0,
+		detour = BotBrain.newDetour(), -- how it is going round something (D104)
 	}
 	newWander(e)
 end
@@ -166,8 +168,8 @@ local function think(e: World.Entity, t: number, bots: { World.Entity })
 	local b = e.bot
 	local x, z = World.position(e)
 	local map, broken = Arena.map(), Arena.broken
-	if b.map ~= map or (x - b.wanderX) ^ 2 + (z - b.wanderZ) ^ 2 < 36 then
-		newWander(e)
+	if b.map ~= map or (x - b.wanderX) ^ 2 + (z - b.wanderZ) ^ 2 < 36 or Pickups.crateAt(b.wanderX, b.wanderZ, World.hitRadius(e, Config)) then
+		newWander(e) -- there, or a crate is on it
 	end
 	-- Stuck watchdog: barely moved in stuckEvery s while roaming, so try somewhere else.
 	if t >= (b.stuckCheckAt or 0) then
@@ -217,6 +219,7 @@ local function think(e: World.Entity, t: number, bots: { World.Entity })
 		lastHitById = e.lastDamagerId,
 		wanderX = b.wanderX,
 		wanderZ = b.wanderZ,
+		detour = b.detour,
 	}
 	local function clear(x1: number, z1: number, x2: number, z2: number): boolean
 		return not Combat.lineBlocked(x1, z1, x2, z2) -- cover, Earth Walls and husks
@@ -274,16 +277,44 @@ local function tick(t: number)
 	end
 end
 
+-- What stops a bot stepping from (x, z) to (nx, nz): "cover", or the robot in the way.
+local function blockedBy(e: World.Entity, x: number, z: number, nx: number, nz: number): any
+	local map, r = Arena.map(), World.hitRadius(e, Config)
+	if MapQuery.inCover(map, nx, nz, r, Arena.broken) and not MapQuery.inCover(map, x, z, r, Arena.broken) then
+		return "cover" -- anchored parts ignore physics, so cover is checked by hand
+	end
+	if Combat.wallStepBlocked(x, z, nx, nz, r) then
+		return "cover" -- Earth Walls and husks block robots too (D35), even one already touching
+	end
+	local crate = Pickups.crateAt(nx, nz, r)
+	if crate and (nx - crate.x) ^ 2 + (nz - crate.z) ^ 2 < (x - crate.x) ^ 2 + (z - crate.z) ^ 2 then
+		return "cover" -- scrap is solid (D105); backing out of it is fine
+	end
+	-- Nor robots: never step into one (it would sit inside a bot, or shove a player).
+	for _, o in World.entities do
+		if o ~= e and o.alive and o.root then
+			local ox, oz = World.position(o)
+			local reach = (r + World.hitRadius(o, Config)) ^ 2
+			local now2, next2 = (x - ox) ^ 2 + (z - oz) ^ 2, (nx - ox) ^ 2 + (nz - oz) ^ 2
+			if next2 < reach and next2 < now2 then
+				return o
+			end
+		end
+	end
+	return nil
+end
+
 -- Moves a bot along its last intent, plus any knockback push. Anchored rig: the
 -- server sets the root, the way Bosses moves bosses.
 local function move(e: World.Entity, t: number, dt: number)
 	local b = e.bot
 	local root = e.root
 	b.vx, b.vz = 0, 0 -- what Combat reads as its velocity (the anchored root has none)
-	if not root or t < e.stunnedUntil then
-		return -- flipped: Combat's flip animation owns the root
+	if not root then
+		return
 	end
-	local speed = Stats.moveSpeed(e.stats, e.firing) * e.slowFactor
+	local flipped = t < e.stunnedUntil -- it can't drive, but the throw still carries it
+	local speed = if flipped then 0 else Stats.moveSpeed(e.stats, e.firing) * e.slowFactor
 	local dx, dz = b.moveX * speed * dt, b.moveZ * speed * dt
 	if t < b.pushUntil then
 		local k = dt / B.pushTime
@@ -294,27 +325,24 @@ local function move(e: World.Entity, t: number, dt: number)
 		return
 	end
 	local p = root.Position
-	local half = Arena.half() - 4
+	local half = Arena.half() - BotBrain.EDGE
 	local nx, nz = math.clamp(p.X + dx, -half, half), math.clamp(p.Z + dz, -half, half)
-	local map, r = Arena.map(), World.hitRadius(e, Config)
-	if MapQuery.inCover(map, nx, nz, r, Arena.broken) and not MapQuery.inCover(map, p.X, p.Z, r, Arena.broken) then
-		return -- anchored parts ignore physics, so cover is checked by hand
+	local by = blockedBy(e, p.X, p.Z, nx, nz)
+	if by and by ~= "cover" then -- a robot in the way: slide past it
+		local ox, oz = World.position(by)
+		local gap = math.max(math.sqrt((ox - p.X) ^ 2 + (oz - p.Z) ^ 2), 1e-3)
+		dx, dz = BotBrain.slide(dx, dz, (ox - p.X) / gap, (oz - p.Z) / gap)
+		nx, nz = math.clamp(p.X + dx, -half, half), math.clamp(p.Z + dz, -half, half)
+		by = blockedBy(e, p.X, p.Z, nx, nz)
 	end
-	if Combat.wallStepBlocked(p.X, p.Z, nx, nz, r) then
-		return -- Earth Walls and husks block robots too (D35), even one already touching
-	end
-	-- Nor robots: never step into one (it would sit inside a bot, or shove a player).
-	for _, o in World.entities do
-		if o ~= e and o.alive and o.root then
-			local ox, oz = World.position(o)
-			local reach = (r + World.hitRadius(o, Config)) ^ 2
-			local now2, next2 = (p.X - ox) ^ 2 + (p.Z - oz) ^ 2, (nx - ox) ^ 2 + (nz - oz) ^ 2
-			if next2 < reach and next2 < now2 then
-				return
-			end
-		end
+	if by then
+		return
 	end
 	b.vx, b.vz = (nx - p.X) / dt, (nz - p.Z) / dt
+	if flipped then
+		root.CFrame += Vector3.new(nx - p.X, 0, nz - p.Z) -- the somersault has the rest (Combat.flipAnchored)
+		return
+	end
 	local pos = Vector3.new(nx, p.Y, nz)
 	local face = if b.moveX ~= 0 or b.moveZ ~= 0 then Vector3.new(b.moveX, 0, b.moveZ) else root.CFrame.LookVector
 	root.CFrame = CFrame.lookAt(pos, pos + face)

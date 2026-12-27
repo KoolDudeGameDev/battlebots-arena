@@ -43,7 +43,9 @@ type Defs = any
 local MAX_MOUNTS = 3
 local CATEGORY_CAP = 2
 local SYNERGY_CAP = 4
-local NEED_MULT = 3
+-- When attachments arrive (D112): with fewer than 1, 2 and 3 of them at these levels,
+-- one is always among the three cards.
+local MOUNT_LEVELS = { 2, 10, 20 }
 local REPLACE_WEIGHT = 0.5 -- swapping your skill is offered at half weight (D32)
 
 local OfferGenerator = {}
@@ -57,7 +59,7 @@ local function card(def: Def, kind, rank: number, replaces: string?): Card
 		category = def.category,
 		rarity = def.rarity,
 		name = def.name,
-		text = def.text,
+		text = if kind == "rank" and (def :: any).rankText then (def :: any).rankText else def.text,
 		weight = if kind == "replace" then def.weight * REPLACE_WEIGHT else def.weight,
 		tags = def.tags,
 		earlyBoost = (def :: any).earlyBoost,
@@ -198,14 +200,9 @@ function OfferGenerator.generate(defs: Defs, build: Build, level: number, rand: 
 			return c.weight * (1 + math.min(SYNERGY_CAP, bonus))
 		end,
 		need = function(c: Card): number
-			-- Only weapons get a "need" boost; skills stay rare on purpose (D32),
-			-- except the anti-bullying Earth Wall for new players (D42).
-			if c.category == "Weapon" and #build.mounts == 0 and level >= 6 then
-				return c.weight * NEED_MULT
-			elseif c.earlyBoost and build.skill == nil and level < 10 then
-				return c.weight * c.earlyBoost
-			end
-			return c.weight
+			-- Skills stay rare on purpose (D32), except the anti-bullying Earth Wall for
+			-- new players (D42).
+			return c.weight * (if c.earlyBoost and build.skill == nil and level < 10 then c.earlyBoost else 1)
 		end,
 		wild = function(c: Card): number
 			return c.weight
@@ -216,7 +213,33 @@ function OfferGenerator.generate(defs: Defs, build: Build, level: number, rand: 
 	local chosenIds: { [string]: boolean } = {}
 	local catCount: { [string]: number } = {}
 
+	local function take(pick: Card)
+		table.insert(chosen, pick)
+		chosenIds[pick.id] = true
+		catCount[pick.category] = (catCount[pick.category] or 0) + 1
+	end
+
+	-- An attachment you are owed takes the wild slot, before the other two are filled.
+	local owed = 0
+	for _, from in MOUNT_LEVELS do
+		owed += if level >= from then 1 else 0
+	end
+	if #build.mounts < owed then
+		local fresh = {}
+		for _, c in pool do
+			if c.category == "Weapon" and c.kind == "new" then
+				table.insert(fresh, c)
+			end
+		end
+		if #fresh > 0 then
+			take(pickWeighted(fresh, weightFor.wild, rand))
+		end
+	end
+
 	for _, slot in { "synergy", "need", "wild" } do
+		if #chosen == 3 then
+			break
+		end
 		local candidates = {}
 		for _, c in pool do
 			if not chosenIds[c.id] and (catCount[c.category] or 0) < CATEGORY_CAP then
@@ -237,10 +260,7 @@ function OfferGenerator.generate(defs: Defs, build: Build, level: number, rand: 
 				end
 			end
 		end
-		local pick = pickWeighted(candidates, weightFor[slot], rand)
-		table.insert(chosen, pick)
-		chosenIds[pick.id] = true
-		catCount[pick.category] = (catCount[pick.category] or 0) + 1
+		take(pickWeighted(candidates, weightFor[slot], rand))
 	end
 
 	-- Shuffle so players cannot learn which position is the synergy slot.

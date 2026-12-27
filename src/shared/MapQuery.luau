@@ -119,9 +119,19 @@ function MapQuery.inCover(map: any, x: number, z: number, margin: number, broken
 	return false
 end
 
-function MapQuery.inLava(map: any, x: number, z: number): boolean
+function MapQuery.inLava(map: any, x: number, z: number, margin: number?): boolean
 	for _, b in map.lava do
-		if inBox(x, z, b, 0) then
+		if inBox(x, z, b, margin or 0) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Does the segment cross lava grown by pad? (Bots steer round it.)
+function MapQuery.lavaBetween(map: any, x1: number, z1: number, x2: number, z2: number, pad: number): boolean
+	for _, b in map.lava do
+		if segmentBox(x1, z1, x2, z2, b, pad) then
 			return true
 		end
 	end
@@ -135,6 +145,41 @@ function MapQuery.touchesBox(b: any, x: number, z: number, r: number): boolean
 	local du = math.max(0, math.abs(u) - b.hu)
 	local dv = math.max(0, math.abs(v) - b.hv)
 	return du * du + dv * dv <= r * r
+end
+
+-- Where a robot of radius r at (x, z) ends up once the cover that can't break has pushed
+-- it out, the shortest way. (Bosses smash the rest, D79; these they go round, D105.)
+function MapQuery.outOfSolid(map: any, x: number, z: number, r: number): (number, number)
+	for _, b in map.boxes do
+		if b.d then
+			continue
+		end
+		local ax, az = x - b.cx, z - b.cz
+		local u, v = ax * b.ux + az * b.uz, -ax * b.uz + az * b.ux
+		local nu, nv = math.clamp(u, -b.hu, b.hu), math.clamp(v, -b.hv, b.hv) -- its nearest point
+		local gap = math.sqrt((u - nu) ^ 2 + (v - nv) ^ 2)
+		if gap >= r then
+			continue
+		elseif gap > 1e-6 then
+			u, v = nu + (u - nu) / gap * r, nv + (v - nv) / gap * r
+		elseif b.hu - math.abs(u) < b.hv - math.abs(v) then -- the centre is inside: out through the nearest side
+			u = (if u < 0 then -1 else 1) * (b.hu + r)
+		else
+			v = (if v < 0 then -1 else 1) * (b.hv + r)
+		end
+		x, z = b.cx + u * b.ux - v * b.uz, b.cz + u * b.uz + v * b.ux
+	end
+	for _, c in map.circles do
+		local dx, dz = x - c.x, z - c.z
+		local gap = math.sqrt(dx * dx + dz * dz)
+		if c.d or gap >= c.r + r then
+			continue
+		elseif gap < 1e-6 then
+			dx, dz, gap = 1, 0, 1
+		end
+		x, z = c.x + dx / gap * (c.r + r), c.z + dz / gap * (c.r + r)
+	end
+	return x, z
 end
 
 -- The map's spawn point farthest from danger (E5): starting at index `start`, the

@@ -1,19 +1,25 @@
--- Per-robot presentation for every robot in the arena: name, level and HP tag,
--- turret rotation, damage flash, spawn-protection fade, the shield bubble, and
--- two ground markers everyone can see: a filled disc for the hitbox and a faint
--- thin ring for the attack range ("danger zone").
--- Reads the attributes the server sets on each robot model.
+-- Every robot you see: its body, built here from the Look the server sends (D101), and
+-- what moves on it. Also its name, level and HP tag, the damage flash, the see-through
+-- spawn protection, the shield bubble, and two ground markers everyone can see: a filled
+-- disc for the hitbox and a faint thin ring for the attack range ("danger zone").
+-- Reads the attributes the server sets on each robot model. RobotDrive does the driving.
 
 local CollectionService = game:GetService("CollectionService")
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
-local ClientState = require(script.Parent.ClientState)
-local Sfx = require(script.Parent.Sfx)
+local Chassis = require(Shared.Chassis)
+local Look = require(Shared.Look)
 local RobotMotion = require(Shared.RobotMotion)
+local ClientState = require(script.Parent.ClientState)
+local RobotBuilder = require(script.Parent.RobotBuilder)
+local RobotDrive = require(script.Parent.RobotDrive)
+local Sfx = require(script.Parent.Sfx)
+local Vfx = require(script.Parent.Vfx)
 
 local Robots = {}
 
@@ -22,23 +28,41 @@ local fxFolder: Folder
 local RING_SHOW_MARGIN = 25 -- studs outside an enemy's range where its ring appears
 local PRES = Config.Presentation
 local SWIVEL = math.rad(PRES.swivelDegrees)
+local HIT_ROCK = math.rad(PRES.motion.hitRock)
+local BUILDS_PER_FRAME = 2 -- a body is about 100 instances: spread a crowd over a few frames
+local SMALL_PART = 0.45 -- cubic studs at normal size: bolts, lamps and lugs, not drawn far away
 local HEAT_COLD = Color3.fromRGB(90, 40, 30)
 local HEAT_HOT = Color3.fromRGB(255, 150, 50)
 
--- A mounted weapon's swivel (D82): it follows the aim, but swings to face each of
--- its own shots for a moment and kicks back when it fires.
-type Mount = { motor: Motor6D, weapon: string?, muzzle: Attachment?, rel: number, aimAngle: number, aimUntil: number, kick: number }
+type Joint = RobotDrive.Joint
+local pose = RobotDrive.pose
 
--- Animated parts found in a robot's Body (rescanned whenever the body is rebuilt).
+-- A mounted weapon's swivel (D82): it follows the aim, but swings to face each of its own
+-- shots for a moment and kicks back when it fires. A Gatling's barrels spin while it fires.
+type Mount = { joint: Joint, weapon: string?, muzzle: Attachment?, rotor: Joint?, rel: number, aimAngle: number, aimUntil: number, kick: number, spin: number, spinRate: number }
+
+-- The moving and glowing parts of one body, found once when it is built.
 type Rig = {
-	yaw: { Motor6D }, -- turret: turns with the aim inside the swivel arc
+	body: Instance,
+	gear: RobotDrive.Gear, -- wheels, tracks, suspension
+	yaw: { Joint }, -- turret: turns with the aim inside the swivel arc
 	mounts: { Mount },
-	gun: Motor6D?,
+	gun: Joint?,
 	gunPart: BasePart?,
+	saws: { Joint }, -- the Brawler's saw, the Grinder's drums: spin up to attack
+	sideSaws: { Joint }, -- Vertical Saws: always spinning
+	swing: Joint?, -- the Battle Axe
+	hammer: Joint?,
+	flipper: Joint?,
+	guards: { BasePart }, -- the Shield Generator's panels
 	blink: { BasePart },
 	heat: { BasePart },
+	nozzle: BasePart?,
 	flameLoop: Sound?,
 	sawLoop: Sound?,
+	warmed: boolean, -- its heat glow has been set once
+	skins: { { part: BasePart, small: boolean, fades: boolean } }, -- every visible part
+	veil: number, -- which see-through state they were last given
 }
 
 type View = {
@@ -59,13 +83,12 @@ type View = {
 	field: Part?, -- Null Field dome
 	fieldT: number, -- seconds since the dome opened
 	net: Part?, -- Bomber net
-	fadeBody: Instance?, -- the Body the fade list was built for
-	fadeParts: { BasePart },
 	stars: Part?, -- Flipper stun marker
 	lastFlips: number,
 	flipT: number,
 	sideSpin: number,
-	smash: { [string]: { last: number, t: number } }, -- per hammer hub
+	smashes: number?, -- hammer smashes seen, and seconds since the last
+	smashT: number,
 	angle: number,
 	hasAim: boolean,
 	spin: number,
@@ -74,8 +97,9 @@ type View = {
 	heat: number, -- Scorcher heat glow, 0-1
 	lastHp: number,
 	lastArmor: number,
+	drive: RobotDrive.Drive,
+	look: string?, -- the Look its body was built from
 	rig: Rig?,
-	rigBody: Instance?,
 	smoke: ParticleEmitter,
 	sparks: ParticleEmitter,
 	burn: { ParticleEmitter }, -- flames and smoke while burning (D88)
@@ -84,10 +108,7 @@ type View = {
 }
 
 local views: { [Model]: View } = {}
-local sawBase: { [Motor6D]: CFrame } = {} -- each saw's resting C0
-local SMASH_HUBS = { "SmashHub" } -- the Sledgehammer main weapon
 local FLAME_PARTS = { "Flame", "FlameCore", "FlameEmbers", "FlameSmoke", "FlameLight" } -- on the Scorcher's Nozzle (D88)
-setmetatable(sawBase :: any, { __mode = "k" }) -- forget saws that were rebuilt
 
 local function bandColor(level: number): Color3
 	local color = Config.LevelBands[1].color
@@ -174,22 +195,11 @@ local function groundMarker(root: BasePart, color: Color3, transparency: number)
 	return a
 end
 
-local function setFade(v: View)
-	local amount = if v.model:GetAttribute("Protected") then 0.55 else 0
-	for _, d in v.model:GetDescendants() do
-		if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and d.Name ~= "Head" then
-			d.LocalTransparencyModifier = amount
-		end
-	end
-end
-
 local function flash(v: View, color: Color3?)
 	v.highlight.FillColor = color or Color3.new(1, 1, 1)
-	v.highlight.FillTransparency = 0.15
+	v.highlight.Enabled = true
 	task.delay(0.08, function()
-		if v.highlight.Parent then
-			v.highlight.FillTransparency = 1
-		end
+		v.highlight.Enabled = false
 	end)
 end
 
@@ -197,11 +207,17 @@ local function add(model: Instance)
 	if not model:IsA("Model") or views[model] then
 		return
 	end
-	local root = model:WaitForChild("HumanoidRootPart", 10) :: BasePart?
-	if not root or not model.Parent then
+	-- Streaming can send a model long before its part: wait for as long as the robot exists,
+	-- or it would stay invisible and still shoot you.
+	local root: BasePart? = nil
+	while not root and model.Parent do
+		root = model:WaitForChild("HumanoidRootPart", 10) :: BasePart?
+	end
+	if not root or not model.Parent or views[model] then
 		return
 	end
 
+	local mine = model:GetAttribute("UserId") == player.UserId
 	local gui = Instance.new("BillboardGui")
 	gui.Size = UDim2.fromOffset(170, 78) -- the top line is the MARKED tag (D84)
 	gui.StudsOffsetWorldSpace = Vector3.new(0, 5, 0)
@@ -218,7 +234,7 @@ local function add(model: Instance)
 	hpBack.BorderSizePixel = 0
 	hpBack.Parent = gui
 	local hpFill = Instance.new("Frame")
-	hpFill.BackgroundColor3 = if model == player.Character then Color3.fromRGB(90, 220, 110) else Color3.fromRGB(235, 80, 70)
+	hpFill.BackgroundColor3 = if mine then Color3.fromRGB(90, 220, 110) else Color3.fromRGB(235, 80, 70)
 	hpFill.BorderSizePixel = 0
 	hpFill.Parent = hpBack
 	local armorBack = Instance.new("Frame")
@@ -253,14 +269,14 @@ local function add(model: Instance)
 
 	local highlight = Instance.new("Highlight")
 	highlight.FillColor = Color3.new(1, 1, 1)
-	highlight.FillTransparency = 1
+	highlight.FillTransparency = 0.15
 	highlight.OutlineTransparency = 1
 	highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+	highlight.Enabled = false
 	highlight.Adornee = model
 	highlight.Parent = fxFolder
 
 	-- Ground markers: your own in green/white, everyone else's in red.
-	local mine = model == player.Character
 	local hitDisc = groundMarker(root, if mine then Color3.fromRGB(90, 220, 110) else Color3.fromRGB(235, 80, 70), 0.72)
 	local rangeRing = groundMarker(root, if mine then Color3.new(1, 1, 1) else Color3.fromRGB(255, 140, 130), 0.8)
 
@@ -357,13 +373,12 @@ local function add(model: Instance)
 		field = nil,
 		fieldT = 0,
 		net = nil,
-		fadeBody = nil,
-		fadeParts = {},
 		stars = nil,
 		lastFlips = 0,
 		flipT = math.huge,
 		sideSpin = 0,
-		smash = {},
+		smashes = nil,
+		smashT = math.huge,
 		angle = 0,
 		hasAim = false,
 		spin = 0,
@@ -372,8 +387,9 @@ local function add(model: Instance)
 		heat = 0,
 		lastHp = model:GetAttribute("HP") or 0,
 		lastArmor = model:GetAttribute("Armor") or 0,
+		drive = RobotDrive.new(root, (model:GetAttribute("Color") or Color3.new(1, 1, 1)) :: Color3),
+		look = nil,
 		rig = nil,
-		rigBody = nil,
 		smoke = smoke,
 		sparks = sparks,
 		burn = { burnFire, burnSmoke },
@@ -382,12 +398,12 @@ local function add(model: Instance)
 	}
 	views[model] = v
 	refresh(v)
-	setFade(v)
 
 	table.insert(v.conns, model:GetAttributeChangedSignal("HP"):Connect(function()
 		local hp = model:GetAttribute("HP") or 0
 		if hp < v.lastHp then
 			flash(v)
+			RobotDrive.jolt(v.drive, HIT_ROCK * math.clamp((v.lastHp - hp) / 25, 0.25, 1.6))
 			if model == player.Character then
 				ClientState.actions.shake(0.35)
 			end
@@ -412,8 +428,13 @@ local function add(model: Instance)
 	local lastLevel = model:GetAttribute("Level") or 0
 	table.insert(v.conns, model:GetAttributeChangedSignal("Level"):Connect(function()
 		local level = model:GetAttribute("Level") or 0
-		if model == player.Character and level > lastLevel then
-			Sfx.ui("LevelUp")
+		if level > lastLevel then
+			if mine then
+				Sfx.ui("LevelUp")
+			end
+			if mine or level // 20 > lastLevel // 20 then -- others: only when their look changes
+				Vfx.levelUp(root.Position, (model:GetAttribute("VisualScale") or 1) :: number, bandColor(level))
+			end
 		end
 		lastLevel = level
 		refresh(v)
@@ -422,14 +443,6 @@ local function add(model: Instance)
 		local r = model.PrimaryPart
 		if r then
 			Sfx.at("Servo", r.Position)
-		end
-	end))
-	table.insert(v.conns, model:GetAttributeChangedSignal("Protected"):Connect(function()
-		setFade(v)
-	end))
-	table.insert(v.conns, model.DescendantAdded:Connect(function(d)
-		if d:IsA("BasePart") and model:GetAttribute("Protected") then
-			d.LocalTransparencyModifier = 0.55
 		end
 	end))
 end
@@ -443,6 +456,13 @@ local function remove(model: Instance)
 	for _, c in v.conns do
 		c:Disconnect()
 	end
+	if v.rig then
+		if (model:GetAttribute("HP") or 1) <= 0 then -- destroyed, not a player leaving
+			Vfx.wreck(v.rig.skins, v.drive.velocity, model:HasTag("Boss"))
+		end
+		v.rig.body:Destroy()
+	end
+	RobotDrive.destroy(v.drive)
 	v.gui:Destroy()
 	v.highlight:Destroy()
 	local hull = v.smoke.Parent
@@ -470,39 +490,47 @@ local function shortestLerp(from: number, to: number, alpha: number): number
 	return from + d * alpha
 end
 
--- The resting C0 of a motor, remembered the first time it is seen.
-local function baseOf(motor: Motor6D): CFrame
-	local base = sawBase[motor]
-	if not base then
-		base = motor.C0
-		sawBase[motor] = base
-	end
-	return base
-end
+-- Bodies (D101) -------------------------------------------------------------------
 
--- Finds the parts this robot animates, once per body build.
-local function scan(body: Instance): Rig
-	local rig: Rig = { yaw = {}, mounts = {}, gun = nil, gunPart = nil, blink = {}, heat = {}, flameLoop = nil, sawLoop = nil }
+-- Finds everything this module animates on a new body.
+local function scan(body: Instance, scale: number): Rig
+	local rig: Rig = { body = body, gear = RobotDrive.gear(body), yaw = {}, mounts = {}, gun = nil, gunPart = nil, saws = {}, sideSaws = {}, swing = nil, hammer = nil, flipper = nil, guards = {}, blink = {}, heat = {}, nozzle = nil, flameLoop = nil, sawLoop = nil, warmed = false, skins = {}, veil = 0 }
+	local rotors: { Joint } = {}
 	for _, d in body:GetDescendants() do
 		if d:IsA("Motor6D") then
+			local joint = RobotDrive.joint(d)
 			if d.Name == "TurretMotor" then
-				table.insert(rig.yaw, d)
+				table.insert(rig.yaw, joint)
 			elseif d.Name == "SwivelMotor" then
-				local sw = d.Part1
-				local weapon = sw and sw:GetAttribute("Mount")
-				local muzzle = sw and sw:FindFirstChild("Muzzle")
+				local swivel = d.Part1 :: BasePart
+				local muzzle = swivel:FindFirstChild("Muzzle")
 				table.insert(rig.mounts, {
-					motor = d,
-					weapon = if type(weapon) == "string" then weapon else nil,
+					joint = joint,
+					weapon = swivel:GetAttribute("Mount"),
 					muzzle = if muzzle and muzzle:IsA("Attachment") then muzzle else nil,
+					rotor = nil,
 					rel = 0,
 					aimAngle = 0,
 					aimUntil = 0,
 					kick = 0,
+					spin = 0,
+					spinRate = 0,
 				})
 			elseif d.Name == "GunMotor" then
-				rig.gun = d
-				rig.gunPart = d.Part1
+				rig.gun, rig.gunPart = joint, d.Part1
+			elseif d.Name == "SawMotor" or d.Name == "DrumMotor" then
+				table.insert(rig.saws, joint)
+				rig.sawLoop = rig.sawLoop or Sfx.loop("SawLoop", d.Part1 :: BasePart)
+			elseif d.Name == "SideSawMotor" then
+				table.insert(rig.sideSaws, joint)
+			elseif d.Name == "GatlingSpinMotor" then
+				table.insert(rotors, joint)
+			elseif d.Name == "SwingMotor" then
+				rig.swing = joint
+			elseif d.Name == "SmashHubMotor" then
+				rig.hammer = joint
+			elseif d.Name == "FlipperHubMotor" then
+				rig.flipper = joint
 			end
 		elseif d:IsA("BasePart") then
 			if d:GetAttribute("Blink") then
@@ -511,33 +539,97 @@ local function scan(body: Instance): Rig
 			if d:GetAttribute("HeatGlow") then
 				table.insert(rig.heat, d)
 			end
+			if d.Name == "GuardShield" then
+				table.insert(rig.guards, d)
+			elseif d.Name == "Nozzle" then
+				rig.nozzle = d
+				rig.flameLoop = Sfx.loop("Flamethrower", d)
+			end
+			if d.Transparency < 1 then
+				local size = d.Size / scale
+				local small = size.X * size.Y * size.Z < SMALL_PART and d.Material ~= Enum.Material.Neon
+				table.insert(rig.skins, { part = d, small = small, fades = d:GetAttribute("ViewFade") == true })
+			end
 		end
 	end
-	local nozzle = body:FindFirstChild("Nozzle")
-	if nozzle and nozzle:IsA("BasePart") then
-		rig.flameLoop = Sfx.loop("Flamethrower", nozzle)
-	end
-	local saw = body:FindFirstChild("Saw")
-	if saw and saw:IsA("BasePart") then
-		rig.sawLoop = Sfx.loop("SawLoop", saw)
+	for _, rotor in rotors do
+		for _, m in rig.mounts do
+			if m.joint.motor.Part1 == rotor.motor.Part0 then
+				m.rotor = rotor
+			end
+		end
 	end
 	return rig
 end
 
--- A shot left this robot's gun: kick it back (D78). Called by Projectiles.
-function Robots.kick(entityId: number)
-	for model, v in views do
-		if model:GetAttribute("EntityId") == entityId then
-			v.kick = 1
-			return
-		end
+local function dropBody(v: View)
+	if v.rig then
+		v.rig.body:Destroy()
+		v.rig, v.look = nil, nil
 	end
+end
+
+-- Builds (or rebuilds) the body for the Look the server sent. A Look it can't build is
+-- logged once and leaves the robot bare; it never stops the other robots.
+local function dress(v: View, root: BasePart, json: string)
+	v.look = json
+	local ok, err = pcall(function()
+		local look = HttpService:JSONDecode(json)
+		local c = look.color
+		RobotBuilder.dress(v.model, Look.build(look, Chassis.byId[look.robot]), Color3.fromRGB(c[1], c[2], c[3]), look.scale, look.robot, look.band)
+		v.rig = scan(v.model:FindFirstChild("Body") :: Instance, look.scale)
+		RobotDrive.fit(v.drive, (v.rig :: Rig).gear, look.scale)
+	end)
+	if not ok then
+		warn(`[Robots] could not build {v.model.Name}:`, err)
+		return
+	end
+	-- Tags and ground markers follow the body, which glides while a bot's root jumps.
+	local carriage = (v.rig :: Rig).gear.carriage
+	local anchor = if carriage then carriage.motor.Part1 else root
+	v.gui.Adornee, v.hitDisc.Adornee, v.rangeRing.Adornee = anchor, anchor, anchor
 end
 
 -- Hull-relative swivel angle (inside the arc) that points along world angle `angle`.
 local function relAngle(root: BasePart, angle: number): number
 	local look = root.CFrame:VectorToObjectSpace(Vector3.new(math.cos(angle), 0, math.sin(angle)))
 	return math.clamp(math.atan2(-look.X, -look.Z), -SWIVEL, SWIVEL)
+end
+
+-- A shot left this robot's gun: kick it back (D78) and rock the body (D102), once for all
+-- the barrels that fired together. Called by Projectiles, once per shot in the air.
+function Robots.kick(entityId: number)
+	for model, v in views do
+		if model:GetAttribute("EntityId") == entityId then
+			local root = model.PrimaryPart
+			local gun = v.rig and v.rig.gunPart
+			if root and gun and v.kick < 1 then
+				RobotDrive.recoil(v.drive, relAngle(root, v.angle), gun:GetAttribute("Rock") or 0)
+			end
+			v.kick = 1
+			return
+		end
+	end
+end
+
+-- Where a shot that left (x, z) on the server visibly leaves the main gun. Your own robot is
+-- drawn about a round trip ahead of the server, so its shots start that much further on (D78).
+function Robots.gunShot(entityId: number, x: number, z: number): Vector3?
+	for model, v in views do
+		if model:GetAttribute("EntityId") == entityId then
+			local root = model.PrimaryPart
+			local gun = v.rig and v.rig.gunPart
+			if not root or not gun then
+				return nil
+			end
+			local ahead = Vector3.zero
+			if model == player.Character then
+				ahead = root.AssemblyLinearVelocity * math.min(0.3, player:GetNetworkPing() * 2)
+			end
+			return Vector3.new(x + ahead.X, gun.Position.Y, z + ahead.Z)
+		end
+	end
+	return nil
 end
 
 -- A mounted weapon fired along world angle `angle` (D82): its swivel snaps to face the
@@ -559,8 +651,8 @@ function Robots.mountShot(entityId: number, weapon: string, angle: number): Vect
 				if not m.muzzle then
 					return nil
 				end
-				local swivel = root.CFrame * baseOf(m.motor) * CFrame.Angles(0, m.rel, 0)
-				return (swivel * CFrame.new(m.muzzle.Position)).Position
+				local hull = m.joint.motor.Part0 :: BasePart -- it leans, so not the root
+				return (hull.CFrame * m.joint.rest * CFrame.Angles(0, m.rel, 0) * m.muzzle.Position)
 			end
 		end
 		return nil
@@ -577,14 +669,15 @@ type AnimFrame = {
 	v: View,
 	model: Model,
 	root: BasePart,
-	body: Instance?,
-	rig: Rig?,
+	rig: Rig,
 	attacking: boolean,
 	scale: number,
 	lift: number,
 	dt: number,
 	me: Model?,
 	myRoot: BasePart?,
+	pos: Vector3, -- where the body is drawn (a bot's root jumps, its body glides)
+	close: boolean, -- near enough to you to show its small parts
 }
 
 local MOTION = PRES.motion
@@ -627,7 +720,7 @@ local function rangeRing(f: AnimFrame)
 	if f.model == f.me then
 		f.v.rangeRing.Visible = range > 0
 	elseif f.myRoot then
-		local d = (f.root.Position - (f.myRoot :: BasePart).Position).Magnitude
+		local d = (f.pos - (f.myRoot :: BasePart).Position).Magnitude
 		f.v.rangeRing.Visible = range > 0 and d < range + RING_SHOW_MARGIN
 	else
 		f.v.rangeRing.Visible = false
@@ -646,24 +739,23 @@ local function aim(f: AnimFrame)
 	end
 end
 
--- Third-person clarity (D72): your own name tag is hidden (the HUD shows it) and your
--- big weapons fade so they never block the view ahead.
-local function viewFade(f: AnimFrame)
-	local v = f.v
+-- See-through parts: spawn protection ghosts the whole robot, your own big weapons fade in
+-- third person so they never block the view ahead (D72; your name tag goes too, the HUD
+-- shows it), and small parts aren't drawn far away (D102). Written only when that changes.
+local function veil(f: AnimFrame)
 	local third = f.model == f.me and ClientState.camMode == "third"
-	v.gui.Enabled = not third
-	local body = f.body
-	if body and v.fadeBody ~= body then
-		v.fadeBody = body
-		v.fadeParts = {}
-		for _, d in body:GetDescendants() do
-			if d:IsA("BasePart") and d:GetAttribute("ViewFade") then
-				table.insert(v.fadeParts, d)
-			end
-		end
+	f.v.gui.Enabled = not third
+	local ghost = f.model:GetAttribute("Protected") == true
+	local state = (if ghost then 1 else 0) + (if third then 2 else 0) + (if f.close then 0 else 4)
+	if f.rig.veil == state then
+		return
 	end
-	for _, part in v.fadeParts do
-		part.LocalTransparencyModifier = if third then 0.8 else 0
+	f.rig.veil = state
+	for _, skin in f.rig.skins do
+		skin.part.LocalTransparencyModifier = if skin.small and not f.close then 1
+			elseif skin.fades and third then 0.8
+			elseif ghost then 0.55
+			else 0
 	end
 end
 
@@ -671,31 +763,31 @@ end
 -- 180-degree arc in front of the hull. The hull turns to cover the rest
 -- (InputController), so the guns never point through it.
 local function swivels(f: AnimFrame)
-	local rig = f.rig
-	if not rig then
-		return
-	end
 	local rel = if f.v.hasAim then relAngle(f.root, f.v.angle) else 0
 	local turn = CFrame.Angles(0, rel, 0)
-	for _, m in rig.yaw do
-		m.C0 = baseOf(m) * turn
+	for _, joint in f.rig.yaw do
+		pose(joint, turn)
 	end
 	-- Mounts (D82): face their last shot for a moment, then ease back to the aim.
 	local clock = os.clock()
-	for _, m in rig.mounts do
-		local want = if clock < m.aimUntil then relAngle(f.root, m.aimAngle) else rel
+	for _, m in f.rig.mounts do
+		local firing = clock < m.aimUntil
+		local want = if firing then relAngle(f.root, m.aimAngle) else rel
 		m.rel += (want - m.rel) * math.min(1, f.dt * MOTION.mountEase)
 		m.kick = math.max(0, m.kick - f.dt / MOTION.mountKickTime)
-		m.motor.C0 = baseOf(m.motor) * CFrame.Angles(0, m.rel, 0) * CFrame.new(0, 0, m.kick * m.kick * MOTION.mountKickDistance * f.scale)
+		pose(m.joint, CFrame.Angles(0, m.rel, 0) * CFrame.new(0, 0, m.kick * m.kick * MOTION.mountKickDistance * f.scale))
+		if m.rotor then
+			m.spinRate = RobotMotion.ease(m.spinRate, if firing then MOTION.gatlingSpin else 0, 5, f.dt)
+			m.spin += RobotMotion.readable(m.spinRate * f.dt, 2 * math.pi / 5) -- up to 5 barrels
+			pose(m.rotor, CFrame.Angles(math.round(m.spin * 200) / 200, 0, 0))
+		end
 	end
 end
 
 -- Recoil (D78): each shot slides the gun back and lifts the muzzle, then it settles.
 -- The Scorcher's nozzle shudders under pressure instead.
 local function recoil(f: AnimFrame)
-	local rig, v = f.rig, f.v
-	local gun = rig and rig.gun
-	local gp = rig and rig.gunPart
+	local gun, gp, v = f.rig.gun, f.rig.gunPart, f.v
 	if not (gun and gp) then
 		return
 	end
@@ -703,18 +795,20 @@ local function recoil(f: AnimFrame)
 	v.kick = math.max(0, v.kick - f.dt / settle)
 	local k = v.kick * v.kick
 	local shudder = if f.attacking and f.model:GetAttribute("Chassis") == "scorcher" then (math.random() - 0.5) * 0.06 else 0
-	gun.C0 = baseOf(gun) * CFrame.new(shudder, shudder, k * (gp:GetAttribute("Slide") or 0) * f.scale) * CFrame.Angles(k * (gp:GetAttribute("Climb") or 0), 0, 0)
+	pose(gun, CFrame.new(shudder, shudder, k * (gp:GetAttribute("Slide") or 0) * f.scale) * CFrame.Angles(k * (gp:GetAttribute("Climb") or 0), 0, 0))
 end
 
 -- Heat (the Scorcher's nozzle bands and exhaust tips): glows while firing, cools after.
 local function heat(f: AnimFrame)
-	local rig, v = f.rig, f.v
-	if not rig or #rig.heat == 0 then
+	local v = f.v
+	local before = v.heat
+	v.heat = RobotMotion.heat(MOTION, v.heat, f.attacking, f.dt)
+	if #f.rig.heat == 0 or (v.heat == before and f.rig.warmed) then
 		return
 	end
-	v.heat = RobotMotion.heat(MOTION, v.heat, f.attacking, f.dt)
+	f.rig.warmed = true
 	local c = HEAT_COLD:Lerp(HEAT_HOT, v.heat)
-	for _, part in rig.heat do
+	for _, part in f.rig.heat do
 		part.Color = c
 		part.Material = if v.heat > 0.15 or part.Name == "NozzleTip" or part.Name == "StackTip" then Enum.Material.Neon else Enum.Material.Metal
 	end
@@ -722,36 +816,34 @@ end
 
 -- Blinking lamps: antenna tips, beacons, the Bomber's fuse and core.
 local function blink(f: AnimFrame)
-	local rig = f.rig
-	if not rig then
-		return
-	end
 	local t = os.clock()
-	for _, part in rig.blink do
+	for _, part in f.rig.blink do
 		part.Transparency = if RobotMotion.blinkOn(t, part:GetAttribute("Blink") or 1) then 0 else 0.7
 	end
 end
 
 -- The flamethrower roars while attacking.
 local function flameSound(f: AnimFrame)
-	local loop = f.rig and f.rig.flameLoop
+	local loop = f.rig.flameLoop
 	if loop and loop.Playing ~= f.attacking then
 		loop.Playing = f.attacking
 	end
 end
 
--- Saw: spins up when attacking and winds down after (it never snaps); its scream follows.
+-- Saw and drums: they spin up when attacking and wind down after (they never snap); the
+-- scream follows. Ten teeth, so a full turn repeats every tenth.
 local function saw(f: AnimFrame)
-	local part = f.body and f.body:FindFirstChild("Saw")
-	local motor = part and part:FindFirstChild("SawMotor") :: Motor6D?
-	if not motor then
+	if #f.rig.saws == 0 then
 		return
 	end
 	local v = f.v
 	v.sawRate = RobotMotion.sawRate(MOTION, v.sawRate, f.attacking, f.dt)
-	v.spin += f.dt * v.sawRate
-	motor.C0 = baseOf(motor) * CFrame.Angles(v.spin, 0, 0)
-	local loop = f.rig and f.rig.sawLoop
+	v.spin += RobotMotion.readable(f.dt * v.sawRate, 2 * math.pi / 10)
+	local turn = CFrame.Angles(v.spin, 0, 0)
+	for _, joint in f.rig.saws do
+		pose(joint, turn)
+	end
+	local loop = f.rig.sawLoop
 	if loop then
 		if not loop.Playing then
 			loop.Playing = true
@@ -762,65 +854,61 @@ end
 
 -- Battle Axe: a full 360 sweep round the robot per swing while attacking (D71).
 local function axe(f: AnimFrame)
-	local swing = f.body and f.body:FindFirstChild("Swing")
-	local motor = swing and swing:FindFirstChild("SwingMotor") :: Motor6D?
-	if not (swing and motor) then
+	local swing = f.rig.swing
+	if not swing then
 		return
 	end
 	if f.attacking then
-		f.v.spin += f.dt * (swing:GetAttribute("SwingRate") or 1) * 2 * math.pi
+		local rate = (swing.motor.Part1 :: BasePart):GetAttribute("SwingRate") :: number?
+		f.v.spin += f.dt * (rate or 1) * 2 * math.pi
 	end
-	motor.C0 = baseOf(motor) * CFrame.Angles(0, -f.v.spin, 0) -- clockwise seen from above: the blade's edge leads (D83)
+	pose(swing, CFrame.Angles(0, -f.v.spin, 0)) -- clockwise seen from above: the blade's edge leads (D83)
 end
 
--- Vertical Saw on the back: always spinning.
+-- Vertical Saws on the back: always spinning (six teeth).
 local function sideSaw(f: AnimFrame)
-	local part = f.body and f.body:FindFirstChild("SideSaw")
-	local motor = part and part:FindFirstChild("SideSawMotor") :: Motor6D?
-	if not motor then
+	if #f.rig.sideSaws == 0 then
 		return
 	end
-	f.v.sideSpin += f.dt * MOTION.sideSawSpin
-	motor.C0 = baseOf(motor) * CFrame.Angles(f.v.sideSpin, 0, 0)
+	f.v.sideSpin += RobotMotion.readable(f.dt * MOTION.sideSawSpin, math.pi / 3)
+	local turn = CFrame.Angles(f.v.sideSpin, 0, 0)
+	for _, joint in f.rig.sideSaws do
+		pose(joint, turn)
+	end
 end
 
 -- Sledgehammer (D80): each new smash (its counter attribute ticks up) replays the
 -- RobotMotion smash curve; at rest it stands upright in front.
 local function hammer(f: AnimFrame)
-	for _, hubName in SMASH_HUBS do
-		local hub = f.body and f.body:FindFirstChild(hubName)
-		local motor = hub and hub:FindFirstChild(hubName .. "Motor") :: Motor6D?
-		if not (hub and motor) then
-			continue
-		end
-		local counter = hub:GetAttribute("SmashCounter") or ""
-		local st = f.v.smash[hubName]
-		if not st then
-			st = { last = f.model:GetAttribute(counter) or 0, t = math.huge }
-			f.v.smash[hubName] = st
-		end
-		local n = f.model:GetAttribute(counter) or 0
-		if n ~= st.last then
-			st.last, st.t = n, 0
-		end
-		st.t += f.dt
-		motor.C0 = baseOf(motor) * CFrame.Angles(RobotMotion.smashAngle(MOTION, st.t), 0, 0)
+	local v, joint = f.v, f.rig.hammer
+	if not joint then
+		return
 	end
+	local counter = (joint.motor.Part1 :: BasePart):GetAttribute("SmashCounter") :: string
+	local n = f.model:GetAttribute(counter) or 0
+	if v.smashes and n ~= v.smashes then
+		v.smashT = 0
+	end
+	v.smashes = n
+	v.smashT += f.dt
+	pose(joint, CFrame.Angles(RobotMotion.smashAngle(MOTION, v.smashT), 0, 0))
 end
 
 -- Shield Generator: the barrier fades as the front shield wears down.
 local function guardShield(f: AnimFrame)
-	local guard = f.body and f.body:FindFirstChild("GuardShield") :: BasePart?
-	if guard then
-		local g = f.model:GetAttribute("Guard") or 0
-		guard.Transparency = if g > 0 then 0.15 + 0.6 * (1 - g) else 1
+	if #f.rig.guards == 0 then
+		return
+	end
+	local g = f.model:GetAttribute("Guard") or 0
+	for _, panel in f.rig.guards do
+		panel.Transparency = if g > 0 then 0.15 + 0.6 * (1 - g) else 1
 	end
 end
 
 -- Flamethrower (D88): the jet, its core, embers, smoke and glow all go together; the
 -- pilot flame hides inside the jet; the light flickers.
 local function flame(f: AnimFrame)
-	local nozzle = f.body and f.body:FindFirstChild("Nozzle")
+	local nozzle = f.rig.nozzle
 	local jet = nozzle and nozzle:FindFirstChild("Flame") :: ParticleEmitter?
 	if not (jet and nozzle) then
 		return
@@ -850,7 +938,7 @@ local function shieldBubble(f: AnimFrame)
 	end)
 	if b then
 		b.Size = Vector3.one * 9 * f.scale
-		b.CFrame = CFrame.new(f.root.Position + Vector3.new(0, f.lift, 0))
+		b.CFrame = CFrame.new(f.pos + Vector3.new(0, f.lift, 0))
 	end
 end
 
@@ -861,7 +949,7 @@ local function net(f: AnimFrame)
 	end)
 	if n then
 		n.Size = Vector3.one * 7 * f.scale
-		n.CFrame = CFrame.new(f.root.Position + Vector3.new(0, f.lift, 0))
+		n.CFrame = CFrame.new(f.pos + Vector3.new(0, f.lift, 0))
 	end
 end
 
@@ -872,24 +960,22 @@ local function stunRing(f: AnimFrame)
 	end)
 	if st then
 		st.Size = Vector3.new(0.2, 3.5 * f.scale, 3.5 * f.scale)
-		st.CFrame = CFrame.new(f.root.Position + Vector3.new(0, 4 * f.scale + f.lift, 0)) * CFrame.Angles(0, os.clock() * 6, math.rad(90))
+		st.CFrame = CFrame.new(f.pos + Vector3.new(0, 4 * f.scale + f.lift, 0)) * CFrame.Angles(0, os.clock() * 6, math.rad(90))
 	end
 end
 
 -- Flipper plate: kicks up on each flip, then settles.
 local function flipper(f: AnimFrame)
-	local hub = f.body and f.body:FindFirstChild("FlipperHub")
-	local motor = hub and hub:FindFirstChild("FlipperHubMotor") :: Motor6D?
-	if not motor then
+	local v, joint = f.v, f.rig.flipper
+	if not joint then
 		return
 	end
-	local v = f.v
 	local flips = f.model:GetAttribute("Flips") or 0
 	if flips ~= v.lastFlips then
 		v.lastFlips, v.flipT = flips, 0
 	end
 	v.flipT += f.dt
-	motor.C0 = baseOf(motor) * CFrame.Angles(RobotMotion.flipAngle(MOTION, v.flipT), 0, 0)
+	pose(joint, CFrame.Angles(RobotMotion.flipAngle(MOTION, v.flipT), 0, 0))
 end
 
 -- Null Field (D68, D82): a huge force-field dome over the robot, as big as the field
@@ -916,7 +1002,7 @@ local function nullField(f: AnimFrame)
 		v.fieldT += f.dt
 		local r = math.max(0.5, fieldR * RobotMotion.fieldOpen(MOTION, v.fieldT))
 		dome.Size = Vector3.one * r * 2
-		dome.CFrame = CFrame.new(f.root.Position.X, 0, f.root.Position.Z) -- centred on the ground: a dome
+		dome.CFrame = CFrame.new(f.pos.X, 0, f.pos.Z) -- centred on the ground: a dome
 		local edge = dome:FindFirstChild("Edge") :: CylinderHandleAdornment?
 		if edge then -- a bright ring where the dome meets the ground
 			edge.Radius = r
@@ -929,7 +1015,7 @@ end
 local ANIMATORS: { (f: AnimFrame) -> () } = {
 	rangeRing,
 	aim,
-	viewFade,
+	veil,
 	swivels,
 	recoil,
 	heat,
@@ -951,6 +1037,7 @@ local ANIMATORS: { (f: AnimFrame) -> () } = {
 function Robots.init(folder: Folder)
 	fxFolder = folder
 	ClientState.actions.kick = Robots.kick
+	ClientState.actions.gunShot = Robots.gunShot
 	ClientState.actions.mountShot = Robots.mountShot
 	for _, m in CollectionService:GetTagged("Robot") do
 		task.spawn(add, m)
@@ -970,21 +1057,34 @@ function Robots.init(folder: Folder)
 	RunService.RenderStepped:Connect(function(dt)
 		local me = player.Character
 		local myRoot = me and me.PrimaryPart
+		local built = 0
 		for model, v in views do
 			local root = model.PrimaryPart
 			if not root or not model.Parent then
+				dropBody(v) -- streamed out: its parts would fall without the root
+				continue
+			end
+			-- A new Look: your own body is rebuilt at once, others a couple per frame.
+			local look = model:GetAttribute("Look")
+			if type(look) == "string" and look ~= v.look and (built < BUILDS_PER_FRAME or model == me) then
+				built += 1
+				dress(v, root, look)
+			end
+			local rig = v.rig
+			if not rig then
 				continue
 			end
 			local scale = model:GetAttribute("VisualScale") or 1
-			local body = model:FindFirstChild("Body")
-			if body and v.rigBody ~= body then
-				v.rigBody = body
-				v.rig = scan(body)
-			end
-			frame.v, frame.model, frame.root, frame.body, frame.rig = v, model, root, body, v.rig
-			frame.attacking = model:GetAttribute("Firing") == true
+			local flipped = model:GetAttribute("Flipped") == true
+			local chassis = model:GetAttribute("Chassis") or "rookie"
+			local limits = if chassis == "bomber" and model:GetAttribute("Small") then PRES.suspension.bomberSmall else PRES.suspension[chassis] or PRES.suspension.rookie
+			local close = not myRoot or (root.Position - myRoot.Position).Magnitude < MOTION.detailDistance
+			local at = RobotDrive.step(v.drive, rig.gear, root, limits, scale, flipped, close, dt)
+			frame.v, frame.model, frame.root, frame.rig = v, model, root, rig
+			frame.attacking = model:GetAttribute("Firing") == true and not flipped -- a stunned robot can't fire
 			frame.scale, frame.lift, frame.dt = scale, (scale - 1) * Config.Robot.BodyLift, dt
 			frame.me, frame.myRoot = me, myRoot
+			frame.pos, frame.close = at.Position, close
 			for _, animate in ANIMATORS do
 				animate(frame)
 			end

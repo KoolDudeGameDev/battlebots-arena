@@ -5,7 +5,7 @@
 -- are passed in, so Lune tests every mount. Combat carries out the actions (damage,
 -- projectiles, lightning, trap parts) and starts the fire timer.
 
-export type Target = { x: number, z: number, r: number, crate: boolean }
+export type Target = { x: number, z: number, r: number, vx: number, vz: number, crate: boolean }
 
 export type Robot = {
 	x: number,
@@ -13,7 +13,6 @@ export type Robot = {
 	facing: number, -- the hull's heading (mounts swivel within its front arc, D82)
 	scale: number,
 	hitRadius: number,
-	speedFraction: number, -- of top speed
 	vx: number, -- velocity on the ground
 	vz: number,
 	hasRoot: boolean,
@@ -37,13 +36,17 @@ export type Context = {
 }
 
 -- kind: "shot" (a projectile), "hit" (damage on targets[target], knocked back by
--- `knockback` when set), "beam" (a lightning segment; first = it leaves the coil)
--- or "trap" (a spike trap at x, z). Combat runs them in order.
+-- `knockback` or dragged in by `pull`, at most `gap` studs, when set), "beam" (a lightning
+-- segment; first = it leaves the coil), "trap" (a spike trap at x, z), "lob" (a shell, bomb
+-- or trap that lands at x, z airTime s later) or "chain" (the harpoon reaching
+-- targets[target]). Combat runs them in order.
 export type Action = {
 	kind: string,
 	target: number?,
 	amount: number?,
 	knockback: number?,
+	pull: number?,
+	gap: number?,
 	x: number?,
 	z: number?,
 	angle: number?,
@@ -69,22 +72,28 @@ local function inFront(x: number, z: number, facing: number, half: number, tx: n
 end
 
 -- Nearest target in range and in the front arc: robots first, crates only if no
--- robot and the weapon shoots crates.
-local function nearestInArc(c: Context, range: number): Target?
+-- robot and the weapon shoots crates. One in plain sight beats a nearer one behind
+-- cover (D105); with nobody in sight it still fires, which breaks Earth Walls. `over`
+-- is for lobbed weapons: cover doesn't matter to them.
+local function nearestInArc(c: Context, range: number, over: boolean?): Target?
 	local r = c.robot
 	local best: Target? = nil
 	for pass = 1, 2 do
 		if pass == 2 and (best or not c.def.targetsCrates) then
 			break
 		end
-		local bestD = math.huge
+		local bestD, bestSeen = math.huge, false
 		for _, tg in c.targets do
 			if tg.crate == (pass == 1) or not inFront(r.x, r.z, r.facing, c.arcHalf, tg.x, tg.z) then
 				continue
 			end
 			local d = math.sqrt((tg.x - r.x) ^ 2 + (tg.z - r.z) ^ 2) - tg.r
-			if d <= range and d < bestD then
-				best, bestD = tg, d
+			if d > range or (bestSeen and d >= bestD) then
+				continue
+			end
+			local seen = over or c.clear(r.x, r.z, tg.x, tg.z)
+			if (seen and not bestSeen) or (seen == bestSeen and d < bestD) then
+				best, bestD, bestSeen = tg, d, seen
 			end
 		end
 	end
@@ -140,9 +149,49 @@ local railgun = gun(function(c, angle, x, z, range)
 	return { shot(c, angle, x, z, c.def.speed * c.robot.shotSpeedMult, range, { pierce = true, hitIds = {} }) }
 end)
 
+-- Over cover, at where the nearest robot will be when it lands. With cover in that robot's
+-- way there, at the robot itself. Nil without one in `range`.
+local function lobAt(c: Context, range: number): Action?
+	local tg = nearestInArc(c, range * c.robot.rangeMult, true)
+	if not tg then
+		return nil
+	end
+	local x, z = tg.x + tg.vx * c.def.airTime, tg.z + tg.vz * c.def.airTime
+	if not c.clear(tg.x, tg.z, x, z) then
+		x, z = tg.x, tg.z
+	end
+	return { kind = "lob", x = x, z = z }
+end
+
+-- Mortar and Fire Bomb.
+local function lob(c: Context): (boolean, { Action })
+	local shell = lobAt(c, c.def.range)
+	if not shell then
+		return false, {}
+	end
+	return true, { shell }
+end
+
+-- Harpoon: the nearest robot in plain sight, dragged in until the hulls touch. It waits
+-- while that robot is already in reach, instead of bringing in a second one.
+local function harpoon(c: Context): (boolean, { Action })
+	local d, r = c.def, c.robot
+	local tg = nearestInArc(c, d.range * r.rangeMult)
+	if not tg or not c.clear(r.x, r.z, tg.x, tg.z) then
+		return false, {}
+	end
+	local gap = math.sqrt((tg.x - r.x) ^ 2 + (tg.z - r.z) ^ 2) - tg.r - r.hitRadius
+	if gap < d.minGap then
+		return false, {}
+	end
+	local i = table.find(c.targets, tg)
+	return true, { { kind = "chain", target = i }, { kind = "hit", target = i, amount = c.damage, pull = math.min(d.pull, gap), gap = gap } }
+end
+
 -- Shock Coil: the nearest target in the arc, then jumps to the nearest ones left
--- (any direction), weaker each jump. +1 jump at ranks 3 and 5. No bolt passes
--- through cover or an Earth Wall (D99).
+-- (any direction), weaker each jump. +1 jump at ranks 3 and 5. Robots first, crates only
+-- when no robot is in reach, as the guns do (D110). No bolt passes through cover or an
+-- Earth Wall (D99).
 local function shock(c: Context): (boolean, { Action })
 	local d, r = c.def, c.robot
 	local out: { Action } = {}
@@ -160,8 +209,9 @@ local function shock(c: Context): (boolean, { Action })
 				continue
 			end
 			local dist = math.sqrt((tg.x - fromX) ^ 2 + (tg.z - fromZ) ^ 2) - tg.r
-			if dist <= reach and dist < bestD and c.clear(fromX, fromZ, tg.x, tg.z) then
-				best, bestD = i, dist
+			local order = if tg.crate then dist + 1e6 else dist -- any robot comes before any crate
+			if dist <= reach and order < bestD and c.clear(fromX, fromZ, tg.x, tg.z) then
+				best, bestD = i, order
 			end
 		end
 		if not best then
@@ -176,11 +226,11 @@ local function shock(c: Context): (boolean, { Action })
 	return #out > 0, out
 end
 
--- Minotaur Horns: robots in the front arc within reach, while you drive; tossed back.
--- Neither melee mount reaches through cover or an Earth Wall.
+-- Minotaur Horns: robots in the front arc within reach; tossed back. Neither melee mount
+-- reaches through cover or an Earth Wall.
 local function spikeram(c: Context): (boolean, { Action })
 	local d, r = c.def, c.robot
-	if r.speedFraction < d.minSpeedFraction or not r.hasRoot then
+	if not r.hasRoot then
 		return false, {}
 	end
 	local reach = r.hitRadius + d.reach * r.scale
@@ -206,9 +256,14 @@ local function sidesaw(c: Context): (boolean, { Action })
 	return #out > 0, out
 end
 
--- Spike Traps (D88): while you drive, one just behind the way you're moving.
+-- Spike Traps: tossed at a robot in front (D110: whoever chases has nobody behind to step on
+-- them), else, while you drive, dropped just behind the way you're moving (D88).
 local function traps(c: Context): (boolean, { Action })
 	local d, r = c.def, c.robot
+	local toss = lobAt(c, d.throwRange)
+	if toss then
+		return true, { toss }
+	end
 	local speed = math.sqrt(r.vx * r.vx + r.vz * r.vz)
 	if not r.hasRoot or speed < d.minSpeed then
 		return false, {}
@@ -221,6 +276,9 @@ local FIRE: { [string]: Fire } = {
 	gatling = gatling,
 	rocket = rocket,
 	railgun = railgun,
+	mortar = lob,
+	firebomb = lob,
+	harpoon = harpoon,
 	shock = shock,
 	spikeram = spikeram,
 	sidesaw = sidesaw,

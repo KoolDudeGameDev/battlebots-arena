@@ -194,6 +194,67 @@ return function(test)
 		end
 	end)
 
+	-- When attachments arrive (D112): one is on the table at Lv 2, 10 and 20 for whoever
+	-- still has that socket empty, on every offer until they take it.
+	test("an attachment is always on offer while you are owed one (Lv 2, 10, 20)", function()
+		local Chassis = require("../src/shared/Chassis")
+		local r = rng(31)
+		local function newMounts(b, level: number): number
+			local n = 0
+			for _, c in OfferGenerator.generate(Upgrades, b, level, r) do
+				n += if c.category == "Weapon" and c.kind == "new" then 1 else 0
+			end
+			return n
+		end
+		for _, c in Chassis.list do
+			if c.comingSoon then
+				continue
+			end
+			local pool = {}
+			for _, def in Upgrades.list do
+				if def.category == "Weapon" and def.requiresAnyTag then
+					for _, tag in def.requiresAnyTag do
+						if table.find(c.tags, tag) and not table.find(pool, def.id) then
+							table.insert(pool, def.id)
+						end
+					end
+				end
+			end
+			for have, from in { [0] = 2, [1] = 10, [2] = 20 } do
+				local b = { stacks = {}, mounts = {}, skill = c.skill, skillRank = if c.skill then 1 else 0, tags = c.tags }
+				for k = 1, have do
+					b.stacks[pool[k]] = 1
+					table.insert(b.mounts, pool[k])
+				end
+				for _ = 1, 200 do
+					assert(newMounts(b, from) >= 1, `{c.id} with {have} attachments got none at Lv {from}`)
+					assert(newMounts(b, from + 30) >= 1, `{c.id} with {have} attachments got none at Lv {from + 30}`)
+				end
+				if have > 0 then
+					local without = 0
+					for _ = 1, 200 do
+						without += if newMounts(b, from - 2) == 0 then 1 else 0
+					end
+					assert(without > 0, "not owed yet: it is up to luck")
+				end
+			end
+		end
+	end)
+
+	test("no more than one card is an owed attachment's doing: the other two still come from the whole pool", function()
+		local r = rng(8)
+		local onlyOne = 0
+		for _ = 1, 500 do
+			local n = 0
+			for _, c in OfferGenerator.generate(Upgrades, emptyBuild(), 8, r) do
+				n += if c.category == "Weapon" then 1 else 0
+			end
+			assert(n >= 1 and n <= 2, "weapon cards " .. n)
+			onlyOne += if n == 1 then 1 else 0
+		end
+		assert(onlyOne > 250, "offers with just the one attachment: " .. onlyOne)
+	end)
+
 	test("replace-skill cards carry half weight", function()
 		local b = emptyBuild()
 		b.skill = "skl_dash"

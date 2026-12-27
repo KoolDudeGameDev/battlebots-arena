@@ -12,7 +12,7 @@ local function near(a: number, b: number): boolean
 end
 
 local function robot(over: { [string]: any }?)
-	local r = { x = 0, z = 0, facing = 0, scale = 1, hitRadius = 2, speedFraction = 1, vx = 10, vz = 0, hasRoot = true, rangeMult = 1, shotSpeedMult = 1, damageMult = 1, liveProjectiles = 0 }
+	local r = { x = 0, z = 0, facing = 0, scale = 1, hitRadius = 2, vx = 10, vz = 0, hasRoot = true, rangeMult = 1, shotSpeedMult = 1, damageMult = 1, liveProjectiles = 0 }
 	for k, v in over or {} do
 		r[k] = v
 	end
@@ -38,11 +38,11 @@ local function ctx(key: string, targets, over: { [string]: any }?)
 	return c
 end
 
-local function bot(x: number, z: number)
-	return { x = x, z = z, r = 2, crate = false }
+local function bot(x: number, z: number, vx: number?, vz: number?)
+	return { x = x, z = z, r = 2, vx = vx or 0, vz = vz or 0, crate = false }
 end
 local function crate(x: number, z: number)
-	return { x = x, z = z, r = 2, crate = true }
+	return { x = x, z = z, r = 2, vx = 0, vz = 0, crate = true }
 end
 
 local function only(actions, kind: string)
@@ -65,6 +65,18 @@ return function(test)
 		assert(s.kind == "shot" and near(s.angle, math.atan2(5, 20)), "the robot behind is out of the arc")
 		assert(near(s.x, math.cos(s.angle) * 2) and near(s.z, math.sin(s.angle) * 2), "leaves 2 studs out (x scale)")
 		assert(s.range == W.gatling.range + 2 and s.speed == W.gatling.speed and s.code == W.gatling.code and s.radius == W.gatling.radius)
+	end)
+
+	test("mount fire: a gun prefers a robot it can see over a nearer one behind cover (D105)", function()
+		local wall = { clear = function(_, _, x2: number, z2: number)
+			return not (x2 == 10 and z2 == 0) -- only the near one is hidden
+		end }
+		local _, a = MountFire.fire("gatling", ctx("gatling", { bot(10, 0), bot(30, 5) }, wall))
+		assert(near(a[1].angle, math.atan2(5, 30)), "it shoots the one it can see")
+		local fired, b = MountFire.fire("gatling", ctx("gatling", { bot(10, 0) }, wall))
+		assert(fired and near(b[1].angle, 0), "nobody in sight: it still fires at the nearest (breaks Earth Walls)")
+		local _, c = MountFire.fire("gatling", ctx("gatling", { bot(30, 5), bot(20, 5), bot(10, 0) }, wall))
+		assert(near(c[1].angle, math.atan2(5, 20)), "the nearest of those in sight, in any order")
 	end)
 
 	test("mount fire: guns fall back to crates only with no robot, if they target crates", function()
@@ -105,6 +117,60 @@ return function(test)
 		assert(#a == 1 and a[1].opts.pierce == true and type(a[1].opts.hitIds) == "table" and a[1].range == W.railgun.range)
 	end)
 
+	-- Lobbed: Mortar and Fire Bomb ------------------------------------------------
+
+	test("mount fire: the Mortar and Fire Bomb land where the robot will be, over any cover (D110)", function()
+		for _, key in { "mortar", "firebomb" } do
+			local D = W[key]
+			local wall = { clear = function(x1: number, z1: number)
+				return x1 ~= 0 or z1 ~= 0 -- the thrower sees nothing; the ground round the target is open
+			end }
+			local fired, a = MountFire.fire(key, ctx(key, { bot(-5, 0), bot(28, 0), bot(20, 4, -6, 10) }, wall))
+			assert(fired and #a == 1 and a[1].kind == "lob", key .. " fires over cover")
+			assert(near(a[1].x, 20 - 6 * D.airTime) and near(a[1].z, 4 + 10 * D.airTime), key .. " leads the nearest robot in front")
+		end
+	end)
+
+	test("mount fire: a lob lands on the robot itself when cover stands in its way", function()
+		local wall = { clear = function(_x1: number, _z1: number, x2: number)
+			return x2 <= 20 -- a wall just past the robot: it can't drive through
+		end }
+		local _, a = MountFire.fire("mortar", ctx("mortar", { bot(20, 0, 15, 0) }, wall))
+		assert(near(a[1].x, 20) and near(a[1].z, 0))
+	end)
+
+	test("mount fire: lobs reach their range (Range cards add to it) and leave crates alone", function()
+		for _, key in { "mortar", "firebomb" } do
+			local far = W[key].range + 5
+			assert(not MountFire.fire(key, ctx(key, { bot(far, 0) })), key .. " out of range")
+			assert(MountFire.fire(key, ctx(key, { bot(far, 0) }, { robot = robot({ rangeMult = 1.5 }) })), key .. " with Range cards")
+			assert(not MountFire.fire(key, ctx(key, { crate(10, 0) })), key .. " at a crate")
+		end
+	end)
+
+	-- Harpoon ---------------------------------------------------------------------
+
+	test("mount fire: the Harpoon hits the nearest robot in plain sight and drags it to your hull, no further (D110)", function()
+		local H = W.harpoon
+		local list = { crate(8, 0), bot(-9, 0), bot(30, 0), bot(14, 0) }
+		local fired, a = MountFire.fire("harpoon", ctx("harpoon", list, { damage = 12 }))
+		assert(fired and #a == 2 and a[1].kind == "chain" and a[1].target == 4, "drawn first, then it lands")
+		assert(a[2].kind == "hit" and a[2].target == 4 and a[2].amount == 12 and a[2].knockback == nil)
+		assert(near(a[2].pull, math.min(H.pull, 14 - 2 - 2)) and near(a[2].gap, 14 - 2 - 2), "never past the gap between the hulls")
+		local _, far = MountFire.fire("harpoon", ctx("harpoon", { bot(30, 0) }))
+		assert(near(far[2].pull, H.pull) and near(far[2].gap, 26))
+	end)
+
+	test("mount fire: the Harpoon waits: nobody in range, behind cover, or already in reach", function()
+		local H = W.harpoon
+		assert(not MountFire.fire("harpoon", ctx("harpoon", { bot(H.range + 3, 0) })), "out of range")
+		assert(not MountFire.fire("harpoon", ctx("harpoon", { bot(20, 0) }, { clear = function()
+			return false
+		end })), "a chain can't go through cover")
+		assert(not MountFire.fire("harpoon", ctx("harpoon", { bot(4 + H.minGap - 0.5, 0), bot(25, 0) })), "one is in reach already: don't drag in another")
+		assert(MountFire.fire("harpoon", ctx("harpoon", { bot(4 + H.minGap + 0.5, 0) })))
+	end)
+
 	-- Shock Coil ----------------------------------------------------------------
 
 	test("mount fire: the Shock Coil starts in its arc and chains with falloff", function()
@@ -129,21 +195,22 @@ return function(test)
 
 	-- Melee mounts and traps ----------------------------------------------------
 
-	test("mount fire: Minotaur Horns gore robots in front while you drive", function()
+	-- Pressed against another robot you barely move, which is when you want them (D110).
+	test("mount fire: Minotaur Horns gore robots in front, also when they have stopped you", function()
 		local reach = 2 + W.spikeram.reach
-		local fired, a = MountFire.fire("spikeram", ctx("spikeram", { bot(reach, 0), bot(-reach, 0) }))
-		assert(fired and #a == 1 and a[1].target == 1 and a[1].knockback == W.spikeram.knockback)
-		local slow = MountFire.fire("spikeram", ctx("spikeram", { bot(reach, 0) }, { robot = robot({ speedFraction = W.spikeram.minSpeedFraction - 0.01 }) }))
-		assert(not slow, "standing still does nothing")
+		for _, vx in { 10, 0 } do
+			local fired, a = MountFire.fire("spikeram", ctx("spikeram", { bot(reach, 0), bot(-reach, 0) }, { robot = robot({ vx = vx }) }))
+			assert(fired and #a == 1 and a[1].target == 1 and a[1].knockback == W.spikeram.knockback, `driving at {vx}`)
+		end
 	end)
 
 	test("mount fire: the horns reach 35 degrees either side, not crates, and need a robot body", function()
 		local reach = 2 + W.spikeram.reach
 		local function at(deg: number)
 			local a = math.rad(deg)
-			return { x = math.cos(a) * reach * 0.9, z = math.sin(a) * reach * 0.9, r = 0.05, crate = false }
+			return { x = math.cos(a) * reach * 0.9, z = math.sin(a) * reach * 0.9, r = 0.05, vx = 0, vz = 0, crate = false }
 		end
-		local _, a = MountFire.fire("spikeram", ctx("spikeram", { at(30), at(40), { x = 2, z = 0, r = 2, crate = true } }))
+		local _, a = MountFire.fire("spikeram", ctx("spikeram", { at(30), at(40), crate(2, 0) }))
 		assert(#a == 1 and a[1].target == 1, "30 degrees in, 40 out, crates never")
 		assert(not MountFire.fire("spikeram", ctx("spikeram", { at(0) }, { robot = robot({ hasRoot = false }) })))
 		assert(not MountFire.fire("traps", ctx("traps", {}, { robot = robot({ hasRoot = false }) })))
@@ -160,6 +227,15 @@ return function(test)
 		assert(#hits == 2 and hits[1].target == 2 and hits[2].target == 1, "the nearest first, then the crate; no repeats")
 		local _, b = MountFire.fire("shock", ctx("shock", { bot(4, 0), bot(-4, 0) }))
 		assert(#only(b, "hit") == 2, "after the first bolt, jumps go any direction")
+	end)
+
+	test("mount fire: the Shock Coil goes for robots first, crates only when none is in reach (D110)", function()
+		local _, a = MountFire.fire("shock", ctx("shock", { crate(8, 0), bot(20, 0), crate(24, 0), bot(20, 8) }))
+		local hits = only(a, "hit")
+		assert(hits[1].target == 2, "past the nearer crate, at the robot")
+		assert(hits[2].target == 4 and hits[3].target ~= 2, "and on to the next robot, though a crate is nearer")
+		local fired, b = MountFire.fire("shock", ctx("shock", { crate(8, 0), bot(W.shock.range + 9, 0) }))
+		assert(fired and only(b, "hit")[1].target == 1, "nobody in reach: the crate")
 	end)
 
 	test("mount fire: an unknown mount kind is an error, not a silent gatling", function()
@@ -195,6 +271,20 @@ return function(test)
 		local hits = only(a, "hit")
 		assert(#hits == 1 and hits[1].target == 2, "the nearer robot is behind cover: start on the clear one, no jump back")
 		assert(not MountFire.fire("shock", ctx("shock", { bot(4, 1) }, { clear = behindCover })), "nothing in clear sight")
+	end)
+
+	-- A robot that chases has nobody behind it to step on them (D110).
+	test("mount fire: Spike Traps are tossed at a robot in front, where it will be when they land", function()
+		local T = W.traps
+		local still = robot({ vx = 0, vz = 0 })
+		local fired, a = MountFire.fire("traps", ctx("traps", { bot(T.throwRange, 0, 0, 10), crate(5, 0) }, { robot = still }))
+		assert(fired and #a == 1 and a[1].kind == "lob", "tossed, even while standing still")
+		assert(near(a[1].x, T.throwRange) and near(a[1].z, 10 * T.airTime), "ahead of the way it drives")
+		for _, far in { bot(-10, 0), bot(T.throwRange + 2.1, 0), crate(5, 0) } do
+			local _, b = MountFire.fire("traps", ctx("traps", { far }))
+			assert(#b == 1 and b[1].kind == "trap" and b[1].x < 0, "nobody in front: it still drops behind you (D88)")
+			assert(not MountFire.fire("traps", ctx("traps", { far }, { robot = still })), "and not while you stand still")
+		end
 	end)
 
 	test("mount fire: Spike Traps drop behind the way you move, only while moving", function()

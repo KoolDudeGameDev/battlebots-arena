@@ -65,7 +65,7 @@ end
 local function shot(f, t, d: number, speedFraction: number): (number, number)
 	local w, s = f.w, f.s
 	local dev = Stats.inaccuracy(Config, speedFraction)
-	local half = math.deg(math.atan(t.s.hitRadius / d))
+	local half = math.deg(math.atan((t.s.hitRadius + w.radius) / d)) -- a shot's edge hits too, as in Combat
 	local p = math.clamp(half / dev, 0, 1)
 	local direct = w.damage * s.damageMult
 	local push = Combat2D.knockback(w.knockback or 0, t.s.scale, t.s.mass)

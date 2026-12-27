@@ -68,7 +68,7 @@ local function check(e: World.Entity, interval: number)
 	local disp = math.sqrt((pos.X - last.X) ^ 2 + (pos.Z - last.Z) ^ 2)
 	local allowed = e.stats.speed * interval * AC.Tolerance + AC.Slack
 	local now = Workspace:GetServerTimeNow()
-	if now - e.pushGrantAt < 0.8 then
+	if now - e.pushGrantAt < AC.PushWindow then
 		allowed += e.pushRoom * 1.2 + 2 -- a server-sent knockback is moving this robot
 	end
 	if disp <= allowed then

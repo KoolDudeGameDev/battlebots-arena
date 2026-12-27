@@ -33,6 +33,11 @@ local SOUNDS: { [string]: Def } = {
 	BigExplosion = { id = "rbxasset://sounds/impact_explosion_03.mp3", volume = 0.9, voices = 3 },
 	NetLaunch = { id = asset(9119227404), volume = 0.55, speed = 1.2, voices = 3 }, -- Slow Whoosh Beefy Airy Pass By 1
 	NetLand = { id = asset(9113251117), volume = 0.5, voices = 3 }, -- Bag Grab Quick 8
+	-- The attachments and main weapons of D110 and D111, from the samples above at other speeds.
+	SiegeCannon = { id = asset(9116973611), volume = 0.75, speed = 1.35, cut = 1, voices = 3 },
+	MortarLaunch = { id = asset(9116973611), volume = 0.3, speed = 1.9, cut = 0.4, gap = 0.05, voices = 4 },
+	BombThrow = { id = asset(9119227404), volume = 0.45, speed = 1.5, gap = 0.05, voices = 3 },
+	Harpoon = { id = asset(9119074309), volume = 0.6, speed = 0.75, gap = 0.05, voices = 3 },
 	Flamethrower = { id = asset(9114429507), volume = 0.4 }, -- Fire Burst 1 (looped)
 	FireBurst = { id = asset(9117985933), volume = 0.6, voices = 3 }, -- Pyro Fire Ball Burst 7
 	SawLoop = { id = asset(9113809762), volume = 0.35 }, -- Circular Saw Blade 2 (looped)

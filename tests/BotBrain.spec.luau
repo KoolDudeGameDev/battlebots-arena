@@ -1,6 +1,7 @@
 -- Bot brain (D96): who a bot fights, how it picks cards, how it steers and moves.
 local Config = require("../src/shared/Config")
 local BotBrain = require("../src/shared/BotBrain")
+local MapLayouts = require("../src/shared/MapLayouts")
 local MapQuery = require("../src/shared/MapQuery")
 
 local function always(): boolean
@@ -25,6 +26,7 @@ local function me(o: { [string]: any }?): any
 		lastHitById = nil,
 		wanderX = 0,
 		wanderZ = 0,
+		detour = BotBrain.newDetour(),
 	}
 	for k, v in o or {} do
 		m[k] = v
@@ -104,35 +106,61 @@ return function(test)
 		return math.abs(a - b) <= eps
 	end
 
+	-- One steering decision at (x, z) toward (gx, gz).
+	local function steer(map: any, x: number, z: number, r: number, gx: number, gz: number, detour: any?): (number, number)
+		return BotBrain.steer(Config, BotBrain.view(Config, MapQuery, map, nil, x, z, r), x, z, gx, gz, detour or BotBrain.newDetour())
+	end
+
 	test("steer goes straight when clear", function()
-		local dx, dz = BotBrain.steer(Config, MapQuery, emptyMap(), nil, 0, 0, 2, 1, 0)
+		local dx, dz = steer(emptyMap(), 0, 0, 2, 50, 0)
 		assert(near(dx, 1, 1e-9) and near(dz, 0, 1e-9), `got {dx}, {dz}`)
+		dx, dz = steer(emptyMap(), 5, 5, 2, 5, 5)
+		assert(dx == 0 and dz == 0, "already there: stand still")
 	end)
 
 	test("steer turns around cover", function()
 		local map = { boxes = { { id = 1, cx = 6, cz = 0, ux = 1, uz = 0, hu = 1, hv = 3, h = 6 } }, circles = {}, lava = {} }
-		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		local dx, dz = steer(map, 0, 0, 2, 50, 0)
 		assert(not (near(dx, 1, 1e-6) and near(dz, 0, 1e-6)), "didn't turn")
 		assert(near(dx * dx + dz * dz, 1, 1e-6), "unit length")
 		assert(MapQuery.blockedAt(map, 0, 0, dx * 8, dz * 8, 2) == nil, "the new way is clear")
 	end)
 
+	test("steer reaches things standing in front of a wall", function()
+		local map = { boxes = { { id = 1, cx = 9, cz = 0, ux = 1, uz = 0, hu = 1, hv = 20, h = 6 } }, circles = {}, lava = {} }
+		local dx = steer(map, 0, 0, 2, 5, 0) -- the wall starts 3 studs behind the goal
+		assert(near(dx, 1, 1e-9), `turned away: {dx}`)
+	end)
+
 	test("steer never returns a direction into lava or cover", function()
 		local map = { boxes = {}, circles = {}, lava = { { id = 1, cx = 8, cz = 0, ux = 1, uz = 0, hu = 4, hv = 20 } } }
-		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		local dx, dz = steer(map, 0, 0, 2, 50, 0)
 		assert(near(dx * dx + dz * dz, 1, 1e-6), "found a way")
 		assert(not MapQuery.inLava(map, dx * 8, dz * 8), `steered into lava: {dx}, {dz}`)
 		local ringed = { boxes = {}, circles = {}, lava = { { id = 1, cx = 0, cz = 0, ux = 1, uz = 0, hu = 20, hv = 20 } } }
-		local sx, sz = BotBrain.steer(Config, MapQuery, ringed, nil, 0, 0, 2, 1, 0)
+		local sx, sz = steer(ringed, 0, 0, 2, 50, 0)
 		assert(sx == 0 and sz == 0, "no way out: stand still")
+		local thin = { boxes = {}, circles = {}, lava = { { id = 1, cx = 4, cz = 0, ux = 1, uz = 0, hu = 1, hv = 20 } } }
+		local tx = steer(thin, 0, 0, 2, 50, 0)
+		assert(tx < 0.5, "a strip thinner than the look-ahead still counts")
 	end)
 
-	test("steer gets out when it starts inside cover's padding", function()
+	test("steer gets out of lava and cover it starts in", function()
 		-- The bot's centre is 1 stud from the box face, closer than its radius (2).
 		local map = { boxes = { { id = 1, cx = 6, cz = 0, ux = 1, uz = 0, hu = 1, hv = 3, h = 6 } }, circles = {}, lava = {} }
-		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 4, 0, 2, 1, 0)
+		local dx, dz = steer(map, 4, 0, 2, 50, 0)
 		assert(dx ~= 0 or dz ~= 0, "stuck next to cover")
 		assert(not MapQuery.inCover(map, 4 + dx * 8, dz * 8, 2), "ends clear of the cover")
+		local pool = { boxes = {}, circles = {}, lava = { { id = 1, cx = 0, cz = 0, ux = 1, uz = 0, hu = 30, hv = 6 } } }
+		local lx, lz = steer(pool, 0, 0, 2, 50, 0)
+		assert(math.abs(lz) > 0.7, `stayed in the lava: {lx}, {lz}`)
+	end)
+
+	test("steer stays inside the arena", function()
+		-- A pier 4 studs from the edge: the gap behind it is outside where bots may go.
+		local map = { half = 100, boxes = { { id = 1, cx = 88, cz = 0, ux = 1, uz = 0, hu = 6, hv = 3 } }, circles = {}, lava = {} }
+		local dx, dz = steer(map, 95, -14, 3, 95, 40)
+		assert(95 + dx * 8 <= 96 + 1e-6 and (dx ~= 0 or dz ~= 0), `headed out of the arena: {dx}, {dz}`)
 	end)
 
 	test("steer backs out of a pocket", function()
@@ -146,8 +174,89 @@ return function(test)
 			circles = {},
 			lava = {},
 		}
-		local dx, dz = BotBrain.steer(Config, MapQuery, map, nil, 0, 0, 2, 1, 0)
+		local dx, dz = steer(map, 0, 0, 2, 50, 0)
 		assert(dx < -0.9, `didn't turn back: {dx}, {dz}`)
+	end)
+
+	-- Drives a bot the way Bots does: ten decisions a second at 18 studs a second. Returns how it
+	-- ended ("there", "late", or "shook": never left a 4-stud circle for 6 s) and where.
+	local function drive(map: any, x: number, z: number, gx: number, gz: number, r: number, seconds: number): (string, number, number)
+		local detour, ax, az, since = BotBrain.newDetour(), x, z, 0
+		for i = 1, seconds * 10 do
+			local dx, dz = steer(map, x, z, r, gx, gz, detour)
+			local nx, nz = x + dx * 1.8, z + dz * 1.8
+			if not (MapQuery.inCover(map, nx, nz, r) and not MapQuery.inCover(map, x, z, r)) then
+				x, z = nx, nz
+			end
+			if (gx - x) ^ 2 + (gz - z) ^ 2 < 36 then
+				return "there", x, z
+			end
+			if (ax - x) ^ 2 + (az - z) ^ 2 > 16 then
+				ax, az, since = x, z, i
+			elseif i - since >= 60 then
+				return "shook", x, z
+			end
+		end
+		return "late", x, z
+	end
+
+	test("steer goes round a wall instead of shaking in front of it (D104)", function()
+		-- Real cases from the sandbox: each bot shook on the spot for 6 s or more.
+		local grass = { boxes = { { id = 7, cx = 156, cz = 0, ux = 1, uz = 0, hu = 2, hv = 11 } }, circles = {}, lava = {} }
+		local long = { boxes = { { id = 30, cx = 18, cz = -96, ux = 0, uz = -1, hu = 22, hv = 2 } }, circles = {}, lava = {} }
+		local wide = { boxes = { { id = 33, cx = 105, cz = -92, ux = 0, uz = -1, hu = 2, hv = 31 } }, circles = {}, lava = {} }
+		-- Two crossed walls, with the goal on the far side of one: the way there leads away from it.
+		local cross = { boxes = { { id = 23, cx = -105, cz = -92, ux = -1, uz = 0, hu = 31, hv = 2 }, { id = 24, cx = -92, cz = -105, ux = -1, uz = 0, hu = 2, hv = 31 } }, circles = {}, lava = {} }
+		for i, c in { { grass, 163.6, -4.6, 145, -1, 4.05 }, { long, 25.4, -92.4, 9, -88, 4.1 }, { wide, 123, -98.5, 127, -82, 3.02 }, { cross, -99.4, -105.4, -87, -106, 3.48 } } do
+			local how, x, z = drive(c[1], c[2], c[3], c[4], c[5], c[6], 20)
+			assert(how == "there", `case {i}: {how} at {x}, {z}`)
+			local flip = { boxes = {}, circles = {}, lava = {} } -- the same thing upside down
+			for _, b in c[1].boxes do
+				table.insert(flip.boxes, { id = b.id, cx = b.cx, cz = -b.cz, ux = b.ux, uz = -b.uz, hu = b.hu, hv = b.hv })
+			end
+			how, x, z = drive(flip, c[2], -c[3], c[4], -c[5], c[6], 20)
+			assert(how == "there", `case {i} mirrored: {how} at {x}, {z}`)
+		end
+	end)
+
+	test("slide: two bots meeting head-on pass each other", function()
+		local ax, az = BotBrain.slide(2, 0, 1, 0) -- driving +x into a robot on that side
+		local bx, bz = BotBrain.slide(-2, 0, -1, 0) -- and the robot driving the other way
+		assert(near(ax, 0, 1e-9) and near(bx, 0, 1e-9) and near(az * az, 4, 1e-9), `got {ax}, {az}`)
+		assert(near(az, -bz, 1e-9), "they go opposite ways")
+	end)
+
+	test("slide: a glancing touch keeps the part along the other robot's side", function()
+		local x, z = BotBrain.slide(3, 4, 1, 0)
+		assert(near(x, 0, 1e-9) and near(z, 4, 1e-9), `got {x}, {z}`)
+		x, z = BotBrain.slide(-1, 1, 1, 0)
+		assert(x == -1 and z == 1, "driving away is left alone")
+	end)
+
+	test("steer gets there on every real map (D104)", function()
+		-- Drives between points spread evenly over each map. Before D104 one in six never arrived;
+		-- on the lava map, half.
+		for name, map in MapLayouts do
+			local reach, bad, n, k = map.half - 12, {}, 0, 0
+			while n < 50 do
+				k += 1
+				local function at(step: number): number -- an even spread, no random numbers
+					return ((k * step) % 1 * 2 - 1) * reach
+				end
+				local r = ({ 2.1, 3, 3.5, 4.1, 4.7 })[k % 5 + 1]
+				local x, z, gx, gz = at(0.8566749), at(0.7338919), at(0.6287067), at(0.5385973)
+				if MapQuery.inCover(map, x, z, r + 0.5) or MapQuery.inCover(map, gx, gz, r + 1) or MapQuery.inLava(map, x, z) or MapQuery.inLava(map, gx, gz) then
+					continue
+				end
+				n += 1
+				local away = math.sqrt((gx - x) ^ 2 + (gz - z) ^ 2)
+				local how, ex, ez = drive(map, x, z, gx, gz, r, math.ceil(away / 18 * 3) + 10)
+				if how ~= "there" then
+					table.insert(bad, string.format("%s at %.0f,%.0f (%.0f,%.0f to %.0f,%.0f, r %.1f)", how, ex, ez, x, z, gx, gz, r))
+				end
+			end
+			assert(#bad <= 1, `{name}: {#bad} of {n} drives: {table.concat(bad, "; ")}`)
+		end
 	end)
 
 	local function decide(m: any, seen: { any }, orbs: { any }?, roll: number?): any
@@ -204,5 +313,17 @@ return function(test)
 		assert(i.mood == "roam" and i.moveX > 0 and i.firing == false)
 		local j = decide(me({ wanderX = 0, wanderZ = -50 }), {})
 		assert(j.moveZ < 0)
+	end)
+
+	test("decide: an orb behind cover isn't chased (D104)", function()
+		local wall = { boxes = { { id = 1, cx = 10, cz = 0, ux = 1, uz = 0, hu = 1, hv = 20 } }, circles = {}, lava = {} }
+		local function roam(orbs: { any }): any
+			return BotBrain.decide(Config, MapQuery, wall, nil, me({ wanderX = -50, wanderZ = 0 }), {}, {}, orbs, 10, 0.5, always)
+		end
+		assert(roam({ { x = 18, z = 0 } }).moveX < 0, "went for the orb behind the wall")
+		assert(roam({ { x = 18, z = 0 }, { x = 0, z = 30 } }).moveZ > 0.9, "goes for the one it can reach")
+		local river = { boxes = {}, circles = {}, lava = { { id = 1, cx = 10, cz = 0, ux = 1, uz = 0, hu = 1, hv = 60 } } }
+		local i = BotBrain.decide(Config, MapQuery, river, nil, me({ wanderX = -50, wanderZ = 0 }), {}, {}, { { x = 18, z = 0 } }, 10, 0.5, always)
+		assert(i.moveX < 0, "nor one across lava")
 	end)
 end

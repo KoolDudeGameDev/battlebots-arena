@@ -75,9 +75,12 @@ local function contains(path: string, literal: string): boolean
 	return string.find(SOURCES[path], '"' .. literal .. '"', 1, true) ~= nil
 end
 
+local BUILDER = "src/client/RobotBuilder.luau"
+
+-- Whether client code other than the builder itself names it.
 local function clientContains(literal: string): boolean
 	for path, src in SOURCES do
-		if string.find(path, "src/client", 1, true) and string.find(src, '"' .. literal .. '"', 1, true) then
+		if path ~= BUILDER and string.find(path, "src/client", 1, true) and string.find(src, '"' .. literal .. '"', 1, true) then
 			return true
 		end
 	end
@@ -99,6 +102,24 @@ return function(test)
 		end
 	end)
 
+	test("contract: every effect the server sends has its own look on the client (D110)", function()
+		local drawn, kinds = SOURCES["src/client/Effects.luau"], 0
+		for path, src in SOURCES do
+			for first in string.gmatch(src, "Remotes%.Effect:FireAllClients%(([^,]*),") do
+				local names = { string.match(first, '^"(%w+)"$') }
+				for name in string.gmatch(first, '%l "(%w+)"') do -- if x then "wall" else "crate"
+					table.insert(names, name)
+				end
+				assert(#names > 0, `{path}: no effect name in {first}`)
+				for _, name in names do
+					kinds += 1
+					assert(string.find(drawn, '"' .. name .. '"', 1, true) or string.find(drawn, "\n\t" .. name .. " = "), `{path} sends the effect "{name}", which Effects.luau does not draw`)
+				end
+			end
+		end
+		assert(kinds >= 15, `found only {kinds} effects: the scan is broken`)
+	end)
+
 	test("contract: every declared attribute is still used", function()
 		for name in Contract.attributes do
 			assert(SET[name] and READ[name], `{name} is declared but no longer set and read`)
@@ -114,21 +135,20 @@ return function(test)
 	end)
 
 	test("contract: every robot part the client looks up is built by RobotBuilder", function()
-		local builder = "src/server/RobotBuilder.luau"
-		assert(SOURCES[builder], "RobotBuilder.luau not found")
+		assert(SOURCES[BUILDER], "RobotBuilder.luau not found")
 		for name, part in Contract.parts do
-			assert(contains(builder, name), `RobotBuilder never makes a part named {name}`)
+			assert(contains(BUILDER, name), `RobotBuilder never makes a part named {name}`)
 			assert(clientContains(name) or (part.motor and clientContains(name .. "Motor")), `no client code looks up {name}`)
 		end
 	end)
 
-	test("contract: every part Robots.luau looks up by name is declared", function()
-		local robots = SOURCES["src/client/Robots.luau"]
+	test("contract: every part the animation looks up by name is declared", function()
+		local robots = SOURCES["src/client/Robots.luau"] .. SOURCES["src/client/RobotDrive.luau"]
 		-- Not robot parts: Roblox's own, and parts the client makes itself.
 		local NOT_RIG = { HumanoidRootPart = true, Head = true, Humanoid = true, Edge = true, DamageFx = true, BurnFx = true, Shared = true, PlayerGui = true, Remotes = true, Config = true }
 		local function check(name: string)
 			local base = string.gsub(name, "Motor$", "")
-			assert(NOT_RIG[name] or Contract.parts[name] or (Contract.parts[base] and Contract.parts[base].motor), `Robots.luau looks up "{name}", which Contract.parts doesn't declare`)
+			assert(NOT_RIG[name] or Contract.parts[name] or (Contract.parts[base] and Contract.parts[base].motor), `the animation looks up "{name}", which Contract.parts doesn't declare`)
 		end
 		for _, pattern in { 'FindFirstChild%("([%w_]+)"', 'WaitForChild%("([%w_]+)"', 'Name == "([%w_]+)"', 'Name ~= "([%w_]+)"' } do
 			for name in string.gmatch(robots, pattern) do

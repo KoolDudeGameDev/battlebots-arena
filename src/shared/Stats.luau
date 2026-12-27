@@ -16,7 +16,7 @@ export type Stats = {
 	hitRadius: number,
 	mass: number,
 	firingSpeedMult: number,
-	coneBonus: number, -- Wider Flames: extra cone degrees (D71)
+	coneMult: number, -- Wider Flames (D71)
 }
 
 local Stats = {}
@@ -33,10 +33,15 @@ function Stats.compute(config: any, build: any, level: number): Stats
 	local c = Stats.form(build)
 	local hpGrowth = 1 + growth.hpPerLevel * level
 	local hpBase = (c.hp or config.Robot.MaxHp) + n("stat_hp") * per.stat_hp + n("fb_reinforce") * per.fb_reinforce_hp
-	local damageBase = 1 + n("stat_damage") * per.stat_damage + n("fb_reinforce") * per.fb_reinforce_damage
+	local damageBase = (1 + n("stat_damage") * per.stat_damage + n("fb_reinforce") * per.fb_reinforce_damage)
+		* (1 + n("stat_overdrive") * per.stat_overdrive)
 	local speedLevel = math.max(growth.speedFloor, 1 + growth.speedPerLevel * level)
 	local maxArmor, deflect = Stats.armorFor(n("stat_armor"), config.Armor)
 	local scale = 1 + level * growth.scalePerLevel
+	local hitRadius = config.Robot.HitboxRadius * (c.size or 1) * scale
+	-- Pickup reach grows with the body (D109): everyone collects from as far past their hull
+	-- as a fresh Rookie. A robot smaller than that keeps the Rookie's reach.
+	local pickup = config.PickupRadius + math.max(0, hitRadius - config.Robot.HitboxRadius)
 	return {
 		maxHp = hpBase * hpGrowth,
 		-- Built-in armor grows with level like HP; it never deflects (only plating does).
@@ -47,12 +52,12 @@ function Stats.compute(config: any, build: any, level: number): Stats
 		fireRateMult = 1 + n("stat_firerate") * per.stat_firerate,
 		rangeMult = 1 + n("stat_range") * per.stat_range,
 		shotSpeedMult = 1 + n("stat_range") * per.stat_range_shotspeed,
-		pickupRadius = config.PickupRadius * (1 + n("stat_pickup") * per.stat_pickup),
+		pickupRadius = pickup * (1 + n("stat_pickup") * per.stat_pickup),
 		scale = scale,
-		hitRadius = config.Robot.HitboxRadius * (c.size or 1) * scale,
+		hitRadius = hitRadius,
 		mass = c.mass or 1,
 		firingSpeedMult = c.firingSpeed or 1,
-		coneBonus = n("stat_cone") * (per.stat_cone or 0),
+		coneMult = 1 + n("stat_cone") * per.stat_cone,
 	}
 end
 

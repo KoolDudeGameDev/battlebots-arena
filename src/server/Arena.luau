@@ -1,7 +1,6 @@
--- The current map (D79, D81): builds any map from MapLayouts (greybox primitives
--- until the art exists), owns its cover lists for the hit tests, picks spawn points
--- and breaks destructible cover. The grassland keeps its terrain painting, trees,
--- rocks and flowers; biomes and boss arenas get FillBlock floors.
+-- The current map (D79, D81): builds any map from MapLayouts (floor, walls, the invisible
+-- shapes of its cover, pads, gate), owns its cover lists for the hit tests, picks spawn
+-- points and breaks destructible cover. Clients draw the cover's art (D107, Scenery.luau).
 
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
@@ -47,42 +46,6 @@ local function ball(name: string, diameter: number, pos: Vector3, color: Color3,
 	return p
 end
 
-local function buildTree(c, parent: Instance, rng: Random)
-	local height = rng:NextNumber(9, 14)
-	local trunkColor = Color3.fromRGB(rng:NextInteger(95, 115), rng:NextInteger(68, 82), rng:NextInteger(45, 55))
-	local trunk = block("Trunk", Vector3.new(height, c.r * 2, c.r * 2), CFrame.new(c.x, height / 2, c.z) * CFrame.Angles(0, 0, math.rad(90)), trunkColor, Enum.Material.Wood, parent)
-	trunk.Shape = Enum.PartType.Cylinder
-	-- Canopy is cosmetic (no collision). Three shapes so groves don't look cloned.
-	local green = Color3.fromRGB(rng:NextInteger(50, 78), rng:NextInteger(115, 155), rng:NextInteger(50, 70))
-	local style = rng:NextInteger(1, 3)
-	if style == 1 then -- round oak
-		ball("Canopy", rng:NextNumber(8, 10), Vector3.new(c.x, height, c.z), green, Enum.Material.Grass, parent, false)
-		ball("Canopy", rng:NextNumber(5, 7), Vector3.new(c.x + rng:NextNumber(-3, 3), height + 3, c.z + rng:NextNumber(-3, 3)), green:Lerp(Color3.new(1, 1, 1), 0.08), Enum.Material.Grass, parent, false)
-	elseif style == 2 then -- bushy cluster
-		for _ = 1, 4 do
-			ball("Canopy", rng:NextNumber(5, 7), Vector3.new(c.x + rng:NextNumber(-3, 3), height + rng:NextNumber(-1.5, 2), c.z + rng:NextNumber(-3, 3)), green:Lerp(Color3.new(0, 0, 0), rng:NextNumber(0, 0.15)), Enum.Material.Grass, parent, false)
-		end
-	else -- tall pine: stacked shrinking discs
-		local dark = green:Lerp(Color3.fromRGB(20, 60, 40), 0.35)
-		for i = 0, 3 do
-			local d = 8 - i * 1.8
-			local tier = block("Canopy", Vector3.new(2.2, d, d), CFrame.new(c.x, height - 3 + i * 2.4, c.z) * CFrame.Angles(0, 0, math.rad(90)), dark, Enum.Material.Grass, parent, false)
-			tier.Shape = Enum.PartType.Cylinder
-		end
-	end
-end
-
-local function buildRock(c, parent: Instance, rng: Random)
-	local tint = rng:NextInteger(-10, 10)
-	ball("Boulder", c.r * 2, Vector3.new(c.x, c.r * 0.55, c.z), Color3.fromRGB(110 + tint, 108 + tint, 104 + tint), Enum.Material.Slate, parent)
-	ball("Boulder", c.r * 1.2, Vector3.new(c.x + c.r * 0.6, c.r * 0.35, c.z - c.r * 0.5), Color3.fromRGB(96, 94, 90), Enum.Material.Slate, parent, false)
-	for _ = 1, 4 do -- pebbles around the base
-		local a = rng:NextNumber(0, math.pi * 2)
-		local d = c.r + rng:NextNumber(0.8, 2.5)
-		ball("Pebble", rng:NextNumber(0.6, 1.3), Vector3.new(c.x + math.cos(a) * d, 0.2, c.z + math.sin(a) * d), Color3.fromRGB(120, 118, 112), Enum.Material.Slate, parent, false)
-	end
-end
-
 -- The ground is Roblox Terrain, so materials blend into each other instead of
 -- meeting at hard square edges: grass everywhere, leafy grass patches, a dirt
 -- plaza with a ragged edge, worn dirt paths out to each side, rock beds under
@@ -96,6 +59,7 @@ local function paintGround(full: number, rng: Random): { { number } }
 	terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(104, 160, 80))
 	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(150, 124, 90))
 	terrain:SetMaterialColor(Enum.Material.Mud, Color3.fromRGB(124, 100, 74))
+	terrain:SetMaterialColor(Enum.Material.Slate, Color3.fromRGB(110, 106, 97)) -- the rock beds: another map may have changed it
 
 	local size = full + 80
 	terrain:FillBlock(CFrame.new(0, -4, 0), Vector3.new(size, 8, size), Enum.Material.LeafyGrass) -- top at Y = 0
@@ -201,9 +165,10 @@ end
 
 -- Biome and arena floors (E6): FillBlock squares, no TerrainRegion paste.
 -- { material, colour } for the outer, middle and centre squares (arenas: floor, outside).
+-- Terrain has one colour per material, so the zones of a map need different materials.
 local FLOORS = {
 	forge_highlands = { { Enum.Material.Slate, { 111, 106, 99 } }, { Enum.Material.Rock, { 142, 133, 122 } }, { Enum.Material.Ground, { 183, 174, 159 } } },
-	inferno_fields = { { Enum.Material.Basalt, { 52, 48, 46 } }, { Enum.Material.Ground, { 90, 84, 80 } }, { Enum.Material.Basalt, { 76, 69, 66 } } },
+	inferno_fields = { { Enum.Material.Slate, { 52, 48, 46 } }, { Enum.Material.Ground, { 90, 84, 80 } }, { Enum.Material.Basalt, { 76, 69, 66 } } },
 	grinder_scrapyard = { { Enum.Material.Asphalt, { 92, 82, 72 } }, { Enum.Material.Ground, { 124, 116, 106 } }, { Enum.Material.Concrete, { 154, 150, 142 } } },
 	arena_forge = { { Enum.Material.Basalt, { 58, 54, 52 } }, { Enum.Material.CrackedLava, { 255, 120, 40 } } },
 	arena_inferno = { { Enum.Material.Basalt, { 46, 42, 40 } }, { Enum.Material.CrackedLava, { 255, 90, 26 } } },
@@ -223,8 +188,20 @@ local function paintFloor(map: any)
 	end
 	if map.kind == "overworld" then
 		square(size, f[1][1])
-		square(A.Zones.middle.max * 2, f[2][1])
-		square(A.Zones.centre.max * 2, f[3][1])
+		-- Each zone ends in a ragged edge: round patches of it and of its neighbour, by turns.
+		local rng = Random.new(#map.name)
+		for i, reach in { A.Zones.middle.max, A.Zones.centre.max } do
+			square(reach * 2, f[i + 1][1])
+			for side = 0, 3 do
+				local turned = CFrame.Angles(0, side * math.pi / 2, 0)
+				for along = -reach, reach, 9 do
+					local into = rng:NextNumber() < 0.5
+					local r = rng:NextNumber(5, 10)
+					local at = turned * CFrame.new(along + rng:NextNumber(-3, 3), -2, reach + (if into then r else -r) * rng:NextNumber(0.1, 0.5))
+					terrain:FillCylinder(CFrame.new(at.Position), 4, r, f[if into then i + 1 else i][1])
+				end
+			end
+		end
 	else
 		square(size + 160, f[2][1]) -- glowing or dark ground outside the arena walls
 		square(map.half * 2, f[1][1])
@@ -263,7 +240,8 @@ function Arena.randomPointInZone(zone: string, rng: Random, margin: number?): (n
 	return MapQuery.randomInZone(current, A.Zones, zone, rng, margin or 2, Arena.broken)
 end
 
--- The map's Spawn point farthest from every living robot (E5), never on a crate.
+-- The map's Spawn point farthest from every living robot (E5) and from everything in
+-- `avoid`: the crates, Earth Walls and husks nobody may appear inside.
 function Arena.findSpawn(rng: Random, avoid: { Vector3 }): (number, number)
 	local enemies = {}
 	for _, e in World.entities do
@@ -272,112 +250,43 @@ function Arena.findSpawn(rng: Random, avoid: { Vector3 }): (number, number)
 			table.insert(enemies, { p.X, p.Z })
 		end
 	end
-	for _, p in avoid do -- crates count as "close": never spawn inside one
+	for _, p in avoid do
 		table.insert(enemies, { p.X, p.Z })
 	end
 	return MapQuery.pickSpawn(current, enemies, A.SpawnMinEnemyDistance, rng:NextInteger(1, #current.spawns))
 end
 
--- Greybox pieces ------------------------------------------------------------------
+-- Cover ---------------------------------------------------------------------------------
 
-local KIND = {
-	stone = { Enum.Material.Cobblestone, Color3.fromRGB(128, 124, 116) },
-	metal = { Enum.Material.DiamondPlate, Color3.fromRGB(70, 80, 92) },
-	scrap = { Enum.Material.CorrodedMetal, Color3.fromRGB(128, 92, 60) },
-	obsidian = { Enum.Material.Basalt, Color3.fromRGB(38, 34, 44) },
-	wood = { Enum.Material.Wood, Color3.fromRGB(110, 78, 48) },
-}
-local CONTAINER = { Color3.fromRGB(47, 110, 142), Color3.fromRGB(184, 73, 46), Color3.fromRGB(94, 122, 58) }
-
+-- The boundary wall's look per map (D82, bible palettes 9.3); the grassland's is cobblestone.
 local function hexColor(h: number): Color3
 	return Color3.fromRGB(bit32.rshift(h, 16), bit32.band(bit32.rshift(h, 8), 255), bit32.band(h, 255))
 end
--- Each map's own materials (D82, bible palettes 9.3): the boundary wall and every cover
--- kind it overrides. Grassland keeps KIND.
-local THEME: { [string]: { [string]: { any } } } = {
-	forge_highlands = { wall = { Enum.Material.Slate, hexColor(0x6F6A63) }, stone = { Enum.Material.Slate, hexColor(0x6F6A63) }, metal = { Enum.Material.Metal, hexColor(0x3B3F45) } },
-	inferno_fields = { wall = { Enum.Material.Basalt, hexColor(0x34302E) }, stone = { Enum.Material.Basalt, hexColor(0x34302E) } },
-	grinder_scrapyard = { wall = { Enum.Material.CorrodedMetal, hexColor(0x4A4440) }, stone = { Enum.Material.Concrete, hexColor(0x8A847A) }, metal = { Enum.Material.DiamondPlate, hexColor(0x3F4A55) } },
-	arena_forge = { wall = { Enum.Material.Metal, hexColor(0x4A4541) }, stone = { Enum.Material.Metal, hexColor(0x55504B) }, metal = { Enum.Material.Metal, hexColor(0x34302E) } },
-	arena_inferno = { wall = { Enum.Material.Basalt, hexColor(0x2C2628) }, stone = { Enum.Material.Basalt, hexColor(0x2C2628) } },
-	arena_grinder = { wall = { Enum.Material.CorrodedMetal, hexColor(0x4A4440) }, stone = { Enum.Material.CorrodedMetal, hexColor(0x4A4440) }, metal = { Enum.Material.DiamondPlate, hexColor(0x5A646E) } },
+local WALL: { [string]: { any } } = {
+	forge_highlands = { Enum.Material.Slate, hexColor(0x6F6A63) },
+	inferno_fields = { Enum.Material.Basalt, hexColor(0x34302E) },
+	grinder_scrapyard = { Enum.Material.CorrodedMetal, hexColor(0x4A4440) },
+	arena_forge = { Enum.Material.Metal, hexColor(0x4A4541) },
+	arena_inferno = { Enum.Material.Basalt, hexColor(0x2C2628) },
+	arena_grinder = { Enum.Material.CorrodedMetal, hexColor(0x4A4440) },
 }
 
 local function obbFrame(b: any, y: number): CFrame
 	return CFrame.fromMatrix(Vector3.new(b.cx, y, b.cz), Vector3.new(b.ux, 0, b.uz), Vector3.yAxis)
 end
 
--- Destructible cover shows a glowing crack band, so players learn it breaks.
-local function crackBand(size: Vector3, cf: CFrame, parent: Instance): Part
-	local p = block("Cracks", size, cf, Color3.fromRGB(255, 120, 40), Enum.Material.Neon, parent, false)
-	p.Transparency = 0.35
-	return p
-end
-
-local function buildBox(b: any, parent: Instance, rng: Random): { Instance }
-	local theme = THEME[current.name]
-	local style = (theme and theme[b.kind]) or KIND[b.kind] or KIND.stone
-	local col = style[2]
-	if b.name == "ContainerStack" or b.name == "SortingBin" then
-		col = CONTAINER[(b.id % #CONTAINER) + 1]
-	elseif b.kind == "stone" and not theme then
-		local shade = rng:NextInteger(-12, 12)
-		col = Color3.fromRGB(128 + shade, 124 + shade, 116 + shade)
+-- A cover piece is only its invisible shape here (D107): robots bump into it and the camera
+-- looks for it. Every client draws the art over it from the same layout (Scenery.luau).
+local function buildPiece(piece: any, parent: Instance): { Instance }
+	local part
+	if piece.r then
+		part = block(piece.name, Vector3.new(piece.h, piece.r * 2, piece.r * 2), CFrame.new(piece.x, piece.h / 2, piece.z) * CFrame.Angles(0, 0, math.rad(90)), STONE, Enum.Material.SmoothPlastic, parent)
+		part.Shape = Enum.PartType.Cylinder
+	else
+		part = block(piece.name, Vector3.new(piece.hu * 2, piece.h, piece.hv * 2), obbFrame(piece, piece.h / 2), STONE, Enum.Material.SmoothPlastic, parent)
 	end
-	local size = Vector3.new(b.hu * 2, b.h, b.hv * 2)
-	local parts: { Instance } = {}
-	table.insert(parts, block(b.name, size, obbFrame(b, b.h / 2), col, style[1], parent))
-	if b.kind == "stone" and current.name == "grassland" then
-		table.insert(parts, block("WallTop", size + Vector3.new(0.6, 0.5 - b.h, 0.6), obbFrame(b, b.h + 0.25), DARK_STONE, Enum.Material.Slate, parent, false))
-		table.insert(parts, block("Moss", size + Vector3.new(0.2, 0.8 - b.h, 0.2), obbFrame(b, 0.4), Color3.fromRGB(80, 110, 60), Enum.Material.Grass, parent, false))
-	end
-	if b.d then
-		table.insert(parts, crackBand(size + Vector3.new(0.3, 0.4 - b.h, 0.3), obbFrame(b, b.h * 0.6), parent))
-	end
-	-- Forge Foundry props (D82): a glowing billet on each anvil, molten metal in each mould.
-	if b.name == "Anvil" then
-		table.insert(parts, block("AnvilFace", size + Vector3.new(0.2, 0.6 - b.h, 0.2), obbFrame(b, b.h + 0.3), Color3.fromRGB(40, 38, 36), Enum.Material.Metal, parent, false))
-		table.insert(parts, block("HotBillet", Vector3.new(b.hu * 1.2, 0.5, b.hv * 0.5), obbFrame(b, b.h + 0.85), Color3.fromRGB(255, 130, 40), Enum.Material.Neon, parent, false))
-	elseif b.name == "CastingMould" then
-		table.insert(parts, block("Molten", Vector3.new(b.hu * 1.5, 0.2, b.hv * 1.5), obbFrame(b, b.h + 0.05), Color3.fromRGB(255, 110, 30), Enum.Material.Neon, parent, false))
-	end
-	return parts
-end
-
-local function buildCircle(c: any, parent: Instance, rng: Random): { Instance }
-	if c.kind == "wood" and c.r < 3 then
-		buildTree(c, parent, rng)
-		return {}
-	end
-	if c.kind == "stone" and c.h < c.r * 2.5 then
-		buildRock(c, parent, rng)
-		return {}
-	end
-	local theme = THEME[current.name]
-	local style = (theme and theme[c.kind]) or KIND[c.kind] or KIND.stone
-	local parts: { Instance } = {}
-	local post = block(c.name, Vector3.new(c.h, c.r * 2, c.r * 2), CFrame.new(c.x, c.h / 2, c.z) * CFrame.Angles(0, 0, math.rad(90)), style[2], style[1], parent)
-	post.Shape = Enum.PartType.Cylinder
-	table.insert(parts, post)
-	if c.kind == "wood" then -- a big old tree: the canopy is overhead decor
-		local green = Color3.fromRGB(rng:NextInteger(60, 90), rng:NextInteger(120, 150), rng:NextInteger(50, 70))
-		ball("Canopy", c.r * 7, Vector3.new(c.x, c.h + c.r * 2.5, c.z), green, Enum.Material.Grass, parent, false)
-	end
-	if c.d then
-		local band = crackBand(Vector3.new(0.4, c.r * 2 + 0.3, c.r * 2 + 0.3), CFrame.new(c.x, c.h * 0.6, c.z) * CFrame.Angles(0, 0, math.rad(90)), parent)
-		band.Shape = Enum.PartType.Cylinder
-		table.insert(parts, band)
-	end
-	-- Inferno basalt columns (D82): lava glowing in the cracks at the foot and on top.
-	if c.name == "BasaltColumn" then
-		for _, y in { 0.6, c.h + 0.05 } do
-			local glow = block("LavaGlow", Vector3.new(0.3, c.r * 2 + 0.2, c.r * 2 + 0.2), CFrame.new(c.x, y, c.z) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(255, 90, 26), Enum.Material.Neon, parent, false)
-			glow.Shape = Enum.PartType.Cylinder
-			glow.Transparency = 0.15
-			table.insert(parts, glow)
-		end
-	end
-	return parts
+	part.Transparency = 1
+	return { part }
 end
 
 local function disc(name: string, x: number, z: number, radius: number, col: Color3, parent: Instance): Part
@@ -648,7 +557,7 @@ local function buildMap(name: string, map: any, folder: Folder)
 	local half = map.half
 	local full = half * 2
 	local edge = half + t / 2
-	local wallTheme = THEME[name] and THEME[name].wall
+	local wallTheme = WALL[name]
 	local wallColor = if wallTheme then wallTheme[2] elseif map.kind == "arena" then Color3.fromRGB(70, 66, 62) else STONE
 	local wallMaterial = if wallTheme then wallTheme[1] else Enum.Material.Cobblestone
 	for _, side in { { 0, -edge, full + 2 * t, t }, { 0, edge, full + 2 * t, t }, { -edge, 0, t, full }, { edge, 0, t, full } } do
@@ -663,10 +572,10 @@ local function buildMap(name: string, map: any, folder: Folder)
 	end
 
 	for _, b in map.boxes do
-		pieceParts[b.id] = buildBox(b, folder, rng)
+		pieceParts[b.id] = buildPiece(b, folder)
 	end
 	for _, c in map.circles do
-		pieceParts[MapQuery.CIRCLE_KEY + c.id] = buildCircle(c, folder, rng)
+		pieceParts[MapQuery.CIRCLE_KEY + c.id] = buildPiece(c, folder)
 	end
 	for _, l in map.lava do
 		local p = block("Lava", Vector3.new(l.hu * 2, 0.2, l.hv * 2), obbFrame(l, 0.06), Color3.fromRGB(255, 96, 20), Enum.Material.Neon, folder, false)

@@ -27,7 +27,7 @@ local DebugCommands = {}
 local HELP = {
 	"/lvl 50 — set your level (queues the offers)",
 	"/xp 500 — add XP",
-	"/give <id> — apply an upgrade, e.g. stat_barrels, wpn_railgun, skl_nullfield, var_laser, var_axe, var_hammer",
+	"/give — list what your robot can take  ·  /give <id> — take it, e.g. wpn_mortar, stat_overdrive, var_torch",
 	"/god — toggle taking no damage",
 	"/dummy — target robot  ·  /dummy armor — with 3 armor stacks  ·  /dummy 5 — five in a row",
 	"/clear — remove all dummies",
@@ -82,10 +82,19 @@ handlers["/xp"] = function(e: World.Entity, arg: string?)
 end
 
 handlers["/give"] = function(e: World.Entity, arg: string?)
+	local cards = OfferGenerator.eligible(Upgrades, e.build, Config.MaxLevel)
 	if not arg then
+		local ids: { [string]: { string } } = {}
+		for _, card in cards do
+			ids[card.category] = ids[card.category] or {}
+			table.insert(ids[card.category], card.id)
+		end
+		for category, list in ids do
+			notify(e, category .. ": " .. table.concat(list, ", "))
+		end
 		return
 	end
-	for _, card in OfferGenerator.eligible(Upgrades, e.build, Config.MaxLevel) do
+	for _, card in cards do
 		if card.id == arg then
 			Match.applyCard(e, card)
 			return
@@ -155,22 +164,28 @@ handlers["/showcase"] = function(e: World.Entity)
 		{ name = "Rookie Lv 0" },
 		{ name = "Rookie Lv 50 offence", level = 50, stacks = { stat_damage = 6, stat_firerate = 6, stat_range = 6, stat_barrels = 2 }, mounts = { "wpn_gatling", "wpn_railgun" } },
 		{ name = "Rookie Lv 100 tank", level = 100, armor = 5, stacks = { stat_hp = 8, stat_speed = 6, stat_pickup = 4 }, mounts = { "wpn_shock", "wpn_rocket", "wpn_gatling" }, skill = "skl_earthwall" },
-		{ name = "Rookie spreader", level = 30, stacks = { stat_barrels = 4, mod_spread = 1 } },
+		{ name = "Rookie spreader", level = 30, stacks = { stat_barrels = 4, mod_spread = 1 }, mounts = { "wpn_mortar" } },
 		{ name = "Brawler melee kit", chassis = "brawler", level = 20, mounts = { "wpn_sidesaw", "wpn_shieldgen", "wpn_traps" } },
-		{ name = "Minotaur Brawler", chassis = "brawler", level = 40, mounts = { "wpn_spikeram", "wpn_traps" } },
+		{ name = "Minotaur Brawler", chassis = "brawler", level = 40, stacks = { stat_overdrive = 2 }, mounts = { "wpn_spikeram", "wpn_harpoon" } },
 		{ name = "Scorcher kit", chassis = "scorcher", level = 40, mounts = { "wpn_shock", "wpn_traps", "wpn_shieldgen" } },
-		{ name = "Bombard", chassis = "bombard", level = 60, stacks = { stat_barrels = 2 } },
-		{ name = "Bomber", chassis = "bomber", level = 20, mounts = { "wpn_traps" } },
+		{ name = "Scorcher overdrive", chassis = "scorcher", level = 60, stacks = { stat_overdrive = 4, wpn_firebomb = 5, wpn_harpoon = 5 }, mounts = { "wpn_firebomb", "wpn_harpoon" } },
+		{ name = "Bombard", chassis = "bombard", level = 60, stacks = { stat_barrels = 2 }, mounts = { "wpn_mortar", "wpn_shock" } },
+		{ name = "Bomber", chassis = "bomber", level = 20, mounts = { "wpn_traps", "wpn_firebomb", "wpn_harpoon" } },
 		{ name = "Laser Gun", level = 20, stacks = { var_laser = 1 } },
 		{ name = "Battle Axe", chassis = "brawler", level = 20, stacks = { var_axe = 1 } },
 		{ name = "Sledgehammer", chassis = "brawler", level = 20, stacks = { var_hammer = 1 } },
+		{ name = "Plasma Torch", chassis = "scorcher", level = 20, stacks = { var_torch = 1 } },
+		{ name = "Siege Cannon", chassis = "bombard", level = 20, stacks = { var_siege = 1 } },
+		{ name = "Fire Net", chassis = "bomber", level = 20, stacks = { var_firenet = 1 } },
 		{ name = "All mounts rank 5", level = 80, stacks = { wpn_gatling = 5, wpn_rocket = 5, wpn_railgun = 5 }, mounts = { "wpn_gatling", "wpn_rocket", "wpn_railgun" } },
 	}
 	local root = e.root :: BasePart
 	local right = root.CFrame.RightVector
+	local perRow = math.ceil(#samples / 2)
 	for i, sample in samples do
-		local x, z = ahead(e, 22)
-		local offset = (i - (#samples + 1) / 2) * 11
+		local row, column = (i - 1) // perRow, (i - 1) % perRow
+		local x, z = ahead(e, 22 + row * 16)
+		local offset = (column - (perRow - 1) / 2) * 11
 		World.hooks.spawnDummy(x + right.X * offset, z + right.Z * offset, sample)
 	end
 	notify(e, "Showcase: " .. #samples .. " sample robots. /clear removes them.")

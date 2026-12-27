@@ -35,6 +35,9 @@ local MOUNT_WEAPON = {
 	wpn_gatling = "gatling",
 	wpn_rocket = "rocket",
 	wpn_railgun = "railgun",
+	wpn_mortar = "mortar",
+	wpn_firebomb = "firebomb",
+	wpn_harpoon = "harpoon",
 	wpn_shock = "shock",
 	wpn_spikeram = "spikeram",
 	wpn_sidesaw = "sidesaw",
@@ -81,6 +84,11 @@ local walls: { Wall } = {}
 type Trap = { ownerId: number, x: number, z: number, armAt: number, dieAt: number, damage: number, part: Part? }
 local traps: { Trap } = {}
 local trapFolder: Folder
+-- Mortar shells, Fire Bombs and tossed traps in the air, and the fire the bombs leave (D110).
+type Lob = { ownerId: number, x: number, z: number, at: number, def: any, damage: number }
+local lobs: { Lob } = {}
+type Pool = { ownerId: number, x: number, z: number, nextAt: number, dieAt: number, def: any, damage: number, part: Part }
+local pools: { Pool } = {}
 local nextWallId = 0
 local wallFolder: Folder
 
@@ -190,6 +198,21 @@ local function endProtection(e: World.Entity)
 		e.protectedUntil = 0
 		if e.model then
 			e.model:SetAttribute("Protected", false)
+		end
+	end
+end
+
+-- States that run out, and the attribute clients see for each. They all end here, so an
+-- older timer never cuts a newer one short (D105).
+local TIMED = { protectedUntil = "Protected", shieldUntil = "Shield", stunnedUntil = "Flipped", netUntil = "Netted", markedUntil = "Marked" }
+local function endTimed(e: World.Entity, t: number)
+	for field, flag in TIMED do
+		local till = (e :: any)[field]
+		if till > 0 and t >= till then
+			(e :: any)[field] = 0
+			if e.model then
+				e.model:SetAttribute(flag, false)
+			end
 		end
 	end
 end
@@ -305,6 +328,12 @@ local function allies(a: World.Entity?, b: World.Entity): boolean
 	return a ~= nil and a ~= b and World.isFighter(a) and World.isFighter(b) and Arena.isArena()
 end
 
+-- Does a shot or trap leave this robot alone? Only players and bots fire them, so in a
+-- co-op arena they spare every player and bot, even after their owner is gone.
+local function spares(owner: World.Entity?, e: World.Entity): boolean
+	return allies(owner, e) or (owner == nil and World.isFighter(e) and Arena.isArena())
+end
+
 -- Every enemy robot (and optionally crate) as a hit target.
 local function targets(selfId: number, crates: boolean): { Target }
 	local t = now()
@@ -355,8 +384,8 @@ local function nearestTarget(selfId: number, x: number, z: number, range: number
 end
 
 -- Knockback (D45): the owning client moves its own robot; Guard allows for it.
--- Bots have no client: the Bots service moves them (D96).
-local function knock(target: World.Entity, fromX: number, fromZ: number, force: number, flip: number?)
+-- Bots have no client: the Bots service moves them (D96). `most` caps the push in studs.
+local function knock(target: World.Entity, fromX: number, fromZ: number, force: number, flip: number?, most: number?)
 	local player = target.player
 	if not (player or target.isBot) or not target.alive or force <= 0 then
 		return
@@ -368,19 +397,22 @@ local function knock(target: World.Entity, fromX: number, fromZ: number, force: 
 		local a = rng:NextNumber(0, 2 * math.pi)
 		dx, dz, len = math.cos(a), math.sin(a), 1
 	end
-	local push = Combat2D.knockback(force, target.stats.scale, target.stats.mass)
+	local push = math.min(Combat2D.knockback(force, target.stats.scale, target.stats.mass), most or math.huge)
 	if not player then
 		World.hooks.pushBot(target, dx / len * push, dz / len * push)
 		return
 	end
-	target.pushGrantAt = now()
-	target.pushRoom = push
+	-- A small shove doesn't take back the room a bigger one still needs.
+	local t = now()
+	target.pushRoom = if t - target.pushGrantAt < Config.AntiCheat.PushWindow then math.max(push, target.pushRoom) else push
+	target.pushGrantAt = t
 	Remotes.Knockback:FireClient(player, dx / len * push, dz / len * push, flip) -- flip = seconds airborne (Flipper)
 end
 Combat.knock = knock -- bosses and hazards push robots too (D74)
 
--- Flipper on a robot nobody drives (dummies, D78): the server somersaults its
--- anchored root, the same arc a player's client plays (InputController.flipOver).
+-- Flipper on a robot no client drives (dummies D78, bots): the server somersaults its
+-- anchored root, the same arc a player's client plays (InputController.flipOver). Where
+-- it is over the ground is left alone: the Bots service throws a bot back meanwhile.
 local function flipAnchored(target: World.Entity, fromX: number, fromZ: number, duration: number)
 	local root = target.root
 	if not root or not root.Anchored then
@@ -401,10 +433,11 @@ local function flipAnchored(target: World.Entity, fromX: number, fromZ: number, 
 			conn:Disconnect()
 			return
 		end
-		root.CFrame = CFrame.new(start.Position + Vector3.new(0, F.flipHeight * 4 * k * (1 - k), 0)) * CFrame.fromAxisAngle(axis, k * 2 * math.pi) * start.Rotation
+		local at = Vector3.new(root.Position.X, start.Position.Y, root.Position.Z)
+		root.CFrame = CFrame.new(at + Vector3.new(0, F.flipHeight * 4 * k * (1 - k), 0)) * CFrame.fromAxisAngle(axis, k * 2 * math.pi) * start.Rotation
 		if k >= 1 then
 			conn:Disconnect()
-			root.CFrame = start
+			root.CFrame = CFrame.new(at) * start.Rotation
 		end
 	end)
 end
@@ -451,19 +484,25 @@ end
 -- splash = true means it cannot deflect (explosions, flames, burn).
 -- The attacker and map rules are decided here; how the hit lands on the robot is
 -- Condition's (D90). This applies what comes back: attributes, sparks, hit numbers,
--- kill credit.
-function Combat.damage(target: World.Entity, amount: number, attacker: World.Entity?, splash: boolean, hx: number, hz: number)
+-- kill credit. lingering = true for what an attacker left behind (fire, traps, burns): it
+-- may outlive them, so it doesn't end the spawn protection of their next life.
+function Combat.damage(target: World.Entity, amount: number, attacker: World.Entity?, splash: boolean, hx: number, hz: number, lingering: boolean?)
 	local t = now()
 	-- Boss arenas are co-op (Q1): players and bots can't hurt each other there.
 	if allies(attacker, target) then
 		return
 	end
 	local byOther = attacker ~= nil and attacker ~= target
-	-- Shield Generator (D69): only direct hits from inside the front arc reach it.
+	-- Shield Generator (D69): only direct hits from inside the front arc reach it. A shot
+	-- counts from the side it landed on, not from where its shooter has driven to since;
+	-- blows given at the robot's centre (melee, lightning) count from the attacker.
 	local fromFront = false
 	if byOther and not splash and target.condition.guardHp > 0 then
 		local tx, tz = World.position(target)
-		local ax, az = World.position(attacker :: World.Entity)
+		local ax, az = hx, hz
+		if (hx - tx) ^ 2 + (hz - tz) ^ 2 < (0.9 * World.hitRadius(target, Config)) ^ 2 then
+			ax, az = World.position(attacker :: World.Entity)
+		end
 		local half = math.rad(Config.Weapons.shieldgen.arcDegrees / 2)
 		fromFront = Combat2D.angleDiff(math.atan2(az - tz, ax - tx), target.aim) <= half
 	end
@@ -494,7 +533,9 @@ function Combat.damage(target: World.Entity, amount: number, attacker: World.Ent
 	if byOther then
 		local a = attacker :: World.Entity
 		-- Damaging a robot ends your own spawn protection (auto-fire alone does not).
-		endProtection(a)
+		if not lingering then
+			endProtection(a)
+		end
 		-- Bosses remember everyone who hit them: they all share the reward (D39).
 		if target.hitBy and a.player then
 			target.hitBy[a.id] = true
@@ -707,8 +748,9 @@ local function splash(p: Projectile, owner: World.Entity?, x: number, z: number,
 	local dmg = p.splashDamage :: number
 	local edge = Config.Combat.SplashEdge
 	Remotes.Effect:FireAllClients("explosion", x, z, r)
+	local t = now()
 	for _, e in World.entities do
-		if e.id ~= p.ownerId and e.id ~= directId and e.alive and e.root and not allies(owner, e) then
+		if e.id ~= p.ownerId and e.id ~= directId and e.root and isTargetable(e, t) and not spares(owner, e) then
 			local ex, ez = World.position(e)
 			local dist = math.sqrt((ex - x) ^ 2 + (ez - z) ^ 2)
 			local hr = World.hitRadius(e, Config)
@@ -774,7 +816,7 @@ local function fireBeam(e: World.Entity, ox: number, oz: number, angle: number, 
 	end
 	local f = bestT or 1
 	local hx, hz = ox + (ex - ox) * f, oz + (ez - oz) * f
-	Remotes.Effect:FireAllClients("laser", ox, oz, 0, hx, hz)
+	Remotes.Effect:FireAllClients("laser", ox, oz, 0, hx, hz, e.id)
 	if best and best.e then
 		Combat.damage(best.e, damage, e, false, hx, hz)
 	elseif best and best.crate then
@@ -811,7 +853,14 @@ local function fireGun(e: World.Entity, kind: string, w)
 			fireBeam(e, ox, oz, angle, range, w.damage * s.damageMult * factor)
 		elseif kind == "net" then
 			local open = w.openRadius * (1 + (st.bmb_mesh or 0) * Config.Bomber.cards.meshWiden) -- Wide Mesh (D84)
-			spawnProjectile(e, ox, oz, angle, w.speed * s.shotSpeedMult, range, 0, w.radius, w.code, { primary = true, net = true, openRadius = open, openPerStud = w.openPerStud })
+			spawnProjectile(e, ox, oz, angle, w.speed * s.shotSpeedMult, range, 0, w.radius, w.code, {
+				primary = true,
+				net = true,
+				openRadius = open,
+				openPerStud = w.openPerStud,
+				burnDps = w.burnDps and w.burnDps * s.damageMult, -- the Fire Net (D111)
+				burnDuration = w.burnDuration,
+			})
 		elseif w.pellets then
 			-- Scrap Cannon (D84): a fan of pellets, stronger on marked robots.
 			local n = Stats.pellets(Config, e.build)
@@ -847,8 +896,8 @@ local function smash(e: World.Entity, w, damage: number, areaRadius: number, cou
 	end
 	local gen = e.generation
 	task.delay(w.windup, function()
-		if not e.alive or e.generation ~= gen or not e.root then
-			return
+		if not e.alive or e.generation ~= gen or not e.root or now() < e.stunnedUntil then
+			return -- gone, or flipped mid-swing (D72)
 		end
 		local s = e.stats
 		local x, z = World.position(e)
@@ -891,7 +940,7 @@ local function flame(e: World.Entity, w, t: number)
 	local s = e.stats
 	local x, z = World.position(e)
 	local range = w.range * s.rangeMult + World.hitRadius(e, Config)
-	local half = math.rad((w.coneDegrees + s.coneBonus) / 2) -- Wider Flames (D71)
+	local half = math.rad(w.coneDegrees * s.coneMult / 2) -- Wider Flames (D71)
 	for _, tg in targets(e.id, true) do
 		if Combat2D.inArc(x, z, e.aim, half, range, tg.x, tg.z, tg.r) and not lineBlocked(x, z, tg.x, tg.z) then
 			local dmg = w.damagePerTick * s.damageMult
@@ -905,10 +954,12 @@ local function flame(e: World.Entity, w, t: number)
 	end
 end
 
+-- The main weapon in use: a rare variant's (D67), else the robot's own in its current form.
 local function primaryOf(e: World.Entity)
 	local c = Chassis.byId[e.chassisId] or Chassis.byId[Chassis.default]
-	return (Upgrades.primaryFor(e.build.stacks) or Stats.form({ chassis = c, small = e.build.small }).primary) :: Chassis.Primary
+	return (Upgrades.primaryFor(e.build.stacks, e.build.small) or Stats.form({ chassis = c, small = e.build.small }).primary) :: Chassis.Primary
 end
+Combat.primaryOf = primaryOf
 
 local function firePrimary(e: World.Entity, t: number)
 	if not e.firing then
@@ -941,9 +992,9 @@ local function removeTrap(i: number)
 	end
 end
 
--- Spike Traps (D88): MountFire picks the spot (behind the way you're moving); this
--- builds the trap there and retires your oldest past maxTraps.
-local function placeTrap(e: World.Entity, def, x: number, z: number, damage: number, t: number)
+-- Spike Traps (D88): MountFire picks the spot (behind the way you're moving, or at a robot
+-- in front); this builds the trap there and retires your oldest past maxTraps.
+local function placeTrap(e: World.Entity, def, x: number, z: number, damage: number, t: number, armDelay: number)
 	local mine = {}
 	for i, tr in traps do
 		if tr.ownerId == e.id then
@@ -992,7 +1043,7 @@ local function placeTrap(e: World.Entity, def, x: number, z: number, damage: num
 		end
 	end
 	p.Parent = trapFolder
-	table.insert(traps, { ownerId = e.id, x = x, z = z, armAt = t + def.armDelay, dieAt = t + def.life, damage = damage, part = p })
+	table.insert(traps, { ownerId = e.id, x = x, z = z, armAt = t + armDelay, dieAt = t + def.life, damage = damage, part = p })
 end
 
 -- Armed traps hurt and pin the first enemy robot that drives over them.
@@ -1004,12 +1055,14 @@ local function tickTraps(t: number)
 			removeTrap(i)
 		elseif t >= tr.armAt then
 			for _, e in World.entities do
-				if e.id ~= tr.ownerId and e.root and isTargetable(e, t) and not allies(World.entities[tr.ownerId], e) then
+				if e.id ~= tr.ownerId and e.root and isTargetable(e, t) and not spares(World.entities[tr.ownerId], e) then
 					local ex, ez = World.position(e)
 					local hr = World.hitRadius(e, Config)
 					if (ex - tr.x) ^ 2 + (ez - tr.z) ^ 2 <= (def.radius + hr) ^ 2 then
-						Combat.damage(e, tr.damage, World.entities[tr.ownerId], true, ex, ez)
-						e.rootedUntil = t + def.root
+						Combat.damage(e, tr.damage, World.entities[tr.ownerId], true, ex, ez, true)
+						if not e.isBoss or t >= e.rootedUntil + def.bossRest then
+							e.rootedUntil = t + def.root
+						end
 						Remotes.Effect:FireAllClients("trap", tr.x, tr.z, def.radius)
 						removeTrap(i)
 						break
@@ -1020,7 +1073,102 @@ local function tickTraps(t: number)
 	end
 end
 
--- Carries out what a mount did (D92): shots, hits (with any toss), lightning, traps.
+-- Mortar shells, Fire Bombs and tossed Spike Traps land where they were aimed when fired,
+-- airTime s later; clients draw the flight and the landing circle from the one event.
+local function throwLob(e: World.Entity, def, x: number, z: number, damage: number, t: number)
+	local half = Arena.half()
+	x, z = math.clamp(x, -half, half), math.clamp(z, -half, half)
+	table.insert(lobs, { ownerId = e.id, x = x, z = z, at = t + def.airTime, def = def, damage = damage })
+	Remotes.Effect:FireAllClients(if def.armDelay then "trapthrow" elseif def.life then "firebomb" else "mortar", x, z, def.splashRadius or def.radius, def.airTime, 0, e.id)
+end
+
+-- The fire a Fire Bomb leaves: a server part, like a Spike Trap, so everyone sees exactly
+-- where it burns. The flames rise from a square inside the circle, never past its edge.
+local function firePool(x: number, z: number, radius: number): Part
+	local function flat(name: string, size: Vector3, cf: CFrame, transparency: number): Part
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Size = size
+		p.CFrame = cf
+		p.Transparency = transparency
+		p.Color = Color3.fromRGB(255, 90, 25)
+		p.Material = Enum.Material.Neon
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		return p
+	end
+	local pool = flat("FirePool", Vector3.new(0.1, radius * 2, radius * 2), CFrame.new(x, 0.08, z) * CFrame.Angles(0, 0, math.rad(90)), 0.55)
+	pool.Shape = Enum.PartType.Cylinder
+	local bed = flat("Flames", Vector3.new(radius * 1.4, 0.2, radius * 1.4), CFrame.new(x, 0.3, z), 1)
+	bed.Parent = pool
+	local fire = Instance.new("ParticleEmitter")
+	fire.Texture = "rbxasset://textures/particles/fire_main.dds"
+	fire.EmissionDirection = Enum.NormalId.Top
+	fire.Rate = 4 * radius
+	fire.Lifetime = NumberRange.new(0.5, 0.9)
+	fire.Speed = NumberRange.new(3, 7)
+	fire.SpreadAngle = Vector2.new(12, 12)
+	fire.Rotation = NumberRange.new(0, 360)
+	fire.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.6), NumberSequenceKeypoint.new(0.35, 2.8), NumberSequenceKeypoint.new(1, 0) })
+	fire.Transparency = NumberSequence.new(0.15, 1)
+	fire.Color = ColorSequence.new(Color3.fromRGB(255, 214, 110), Color3.fromRGB(255, 70, 15))
+	fire.LightEmission = 1
+	fire.LightInfluence = 0
+	fire.Parent = bed
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(255, 130, 50)
+	light.Range = radius * 2.5
+	light.Brightness = 2
+	light.Parent = bed
+	pool.Parent = trapFolder
+	return pool
+end
+
+local function tickLobs(t: number)
+	for i = #lobs, 1, -1 do
+		local l = lobs[i]
+		if t >= l.at then
+			table.remove(lobs, i)
+			if l.def.armDelay then
+				local owner = World.entities[l.ownerId]
+				if owner then
+					placeTrap(owner, l.def, l.x, l.z, l.damage, t, 0) -- its flight was the warning
+				end
+				continue
+			end
+			local shell = { ownerId = l.ownerId, splashRadius = l.def.splashRadius, splashDamage = l.damage, knockback = l.def.knockback }
+			splash(shell :: any, World.entities[l.ownerId], l.x, l.z)
+			if l.def.life then
+				table.insert(pools, { ownerId = l.ownerId, x = l.x, z = l.z, nextAt = t, dieAt = t + l.def.life, def = l.def, damage = l.damage * l.def.fire, part = firePool(l.x, l.z, l.def.splashRadius) })
+			end
+		end
+	end
+	for i = #pools, 1, -1 do
+		local p = pools[i]
+		if t >= p.dieAt then
+			p.part:Destroy()
+			table.remove(pools, i)
+		elseif t >= p.nextAt then
+			p.nextAt += p.def.tick
+			local owner = World.entities[p.ownerId]
+			for _, e in World.entities do
+				if e.id ~= p.ownerId and e.root and isTargetable(e, t) and not spares(owner, e) then
+					local ex, ez = World.position(e)
+					local reach = p.def.splashRadius + World.hitRadius(e, Config)
+					if (ex - p.x) ^ 2 + (ez - p.z) ^ 2 <= reach * reach and not lineBlocked(p.x, p.z, ex, ez) then
+						Combat.damage(e, p.damage, owner, true, ex, ez, true)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Carries out what a mount did (D92): shots, hits (with any toss or drag), lightning,
+-- traps, lobs, the harpoon's chain.
 local function runMountAction(e: World.Entity, def, a: MountFire.Action, list: { Target }, damage: number, t: number)
 	if a.kind == "shot" then
 		spawnProjectile(e, a.x :: number, a.z :: number, a.angle :: number, a.speed :: number, a.range :: number, damage, a.radius :: number, a.code :: number, a.opts)
@@ -1028,9 +1176,11 @@ local function runMountAction(e: World.Entity, def, a: MountFire.Action, list: {
 		local tg = list[a.target :: number]
 		if tg.e then
 			Combat.damage(tg.e, a.amount :: number, e, false, tg.x, tg.z)
+			local x, z = World.position(e)
 			if a.knockback then
-				local x, z = World.position(e)
 				knock(tg.e, x, z, a.knockback)
+			elseif a.pull and t >= tg.e.shieldUntil and not tg.e.god then
+				knock(tg.e, 2 * tg.x - x, 2 * tg.z - z, a.pull, nil, a.gap) -- pushed from its far side: towards you
 			end
 		elseif tg.crate then
 			Pickups.damageCrate(tg.crate, a.amount :: number, e)
@@ -1039,7 +1189,13 @@ local function runMountAction(e: World.Entity, def, a: MountFire.Action, list: {
 		-- The first bolt names its robot, so clients start it at the coil (D82).
 		Remotes.Effect:FireAllClients("beam", a.x1, a.z1, 0, a.x2, a.z2, if a.first then e.id else nil)
 	elseif a.kind == "trap" then
-		placeTrap(e, def, a.x :: number, a.z :: number, damage, t)
+		placeTrap(e, def, a.x :: number, a.z :: number, damage, t, def.armDelay)
+	elseif a.kind == "lob" then
+		throwLob(e, def, a.x :: number, a.z :: number, damage, t)
+	elseif a.kind == "chain" then
+		local tg = list[a.target :: number]
+		local x, z = World.position(e)
+		Remotes.Effect:FireAllClients("harpoon", x, z, (tg.e :: World.Entity).id, tg.x, tg.z, e.id)
 	end
 end
 
@@ -1062,7 +1218,6 @@ local function mountRobot(e: World.Entity): MountFire.Robot
 		facing = facing,
 		scale = s.scale,
 		hitRadius = World.hitRadius(e, Config),
-		speedFraction = speedFraction(e),
 		vx = vx,
 		vz = vz,
 		hasRoot = e.root ~= nil,
@@ -1097,7 +1252,12 @@ local function fireMounts(e: World.Entity, t: number)
 		local list = targets(e.id, true)
 		local snapshot: { MountFire.Target } = table.create(#list)
 		for i, tg in list do
-			snapshot[i] = { x = tg.x, z = tg.z, r = tg.r, crate = tg.crate ~= nil }
+			local vx, vz = 0, 0
+			-- Faster than it can drive, it is being thrown or dashing and about to stop: aim at where it is.
+			if tg.e and tg.e.root and speedFraction(tg.e) <= 1.15 then
+				vx, vz = velocity(tg.e, tg.e.root)
+			end
+			snapshot[i] = { x = tg.x, z = tg.z, r = tg.r, vx = vx, vz = vz, crate = tg.crate ~= nil }
 		end
 		local fired, actions = MountFire.fire(key, {
 			robot = mountRobot(e),
@@ -1208,7 +1368,7 @@ local function stepProjectiles(dt: number, fields: { any })
 		-- Robots: a piercing railgun shot hits every robot before the first solid thing.
 		local hitBody: Body? = nil
 		for _, b in bodies do
-			if b.e.id == p.ownerId or b.e.id == p.skipEntity or t < b.e.protectedUntil or not b.e.alive or allies(owner, b.e) then
+			if b.e.id == p.ownerId or b.e.id == p.skipEntity or t < b.e.protectedUntil or not b.e.alive or spares(owner, b.e) then
 				continue
 			end
 			if p.hitIds and p.hitIds[b.e.id] then
@@ -1221,7 +1381,7 @@ local function stepProjectiles(dt: number, fields: { any })
 			if p.pierce then
 				if bestT == nil or ht < bestT then
 					(p.hitIds :: { [number]: boolean })[b.e.id] = true
-					Combat.damage(b.e, p.damage, owner, false, b.x, b.z)
+					Combat.damage(b.e, p.damage, owner, false, x1 + (x2 - x1) * ht, z1 + (z2 - z1) * ht)
 				end
 			elseif bestT == nil or ht < bestT then
 				bestT, hitBody, hitCrate, hitWall = ht, b, nil, nil
@@ -1233,8 +1393,11 @@ local function stepProjectiles(dt: number, fields: { any })
 			endProjectile(i, p, true)
 			if hitBody and p.net then
 				local shielded = t < hitBody.e.shieldUntil or hitBody.e.god
-				if not shielded and not allies(owner, hitBody.e) then -- co-op arena: no nets on players or bots
+				if not shielded then
 					Combat.applyNet(hitBody.e, hx, hz, owner)
+					if pa.burnDps then
+						Condition.ignite(hitBody.e.condition, t + pa.burnDuration, pa.burnDps, p.ownerId)
+					end
 				end
 			elseif hitBody then
 				-- Scrap Cannon pellets hit marked robots harder (D84).
@@ -1355,15 +1518,9 @@ local function useSkill(e: World.Entity)
 		local duration = S.duration + S.durationPerRank * (e.build.skillRank - 1)
 		e.shieldUntil = t + duration
 		e.skillReadyAt = t + S.cooldown
-		local gen = e.generation
 		if e.model then
 			e.model:SetAttribute("Shield", true)
 		end
-		task.delay(duration, function()
-			if e.generation == gen and e.model then
-				e.model:SetAttribute("Shield", false)
-			end
-		end)
 		World.hooks.markDirty(e)
 	elseif skill == "skl_flipper" then
 		if t < e.skillReadyAt then
@@ -1385,15 +1542,9 @@ local function useSkill(e: World.Entity)
 				if not v.player then
 					flipAnchored(v, x, z, flipTime) -- players flip on their own client
 				end
-				local gen = v.generation
 				if v.model then
 					v.model:SetAttribute("Flipped", true)
 				end
-				task.delay(flipTime, function()
-					if v.generation == gen and v.model and now() >= v.stunnedUntil then
-						v.model:SetAttribute("Flipped", false)
-					end
-				end)
 			end
 		end
 		if e.model then
@@ -1424,8 +1575,7 @@ local function useSkill(e: World.Entity)
 		local rank = e.build.skillRank
 		local x, z = World.position(e)
 		-- The blast fills the ring drawn around the Bomber (D80), Shaped Charge included.
-		local c = Chassis.byId[e.chassisId] or Chassis.byId[Chassis.default]
-		local radius = Stats.attackRange(Config, Upgrades.primaryFor(e.build.stacks) or c.primary, e.stats, e.build)
+		local radius = Stats.attackRange(Config, primaryOf(e), e.stats, e.build)
 		-- The fuse (D83): the Bomber glows and beeps first, so robots nearby can run. It
 		-- blasts wherever it is when the fuse runs out; dead Bombers don't.
 		local fuse = if (e.build.stacks.bmb_hotfuse or 0) > 0 then B.cards.hotFuse else S.fuse
@@ -1460,15 +1610,9 @@ local function useSkill(e: World.Entity)
 							-- Knocked down: can't drive or attack for a moment.
 							v.stunnedUntil = math.max(v.stunnedUntil, tNow + B.blast.knockdown)
 							v.rootedUntil = math.max(v.rootedUntil, tNow + B.blast.knockdown)
-							local vgen = v.generation
 							if v.model then
 								v.model:SetAttribute("Flipped", true)
 							end
-							task.delay(B.blast.knockdown, function()
-								if v.generation == vgen and v.model and now() >= v.stunnedUntil then
-									v.model:SetAttribute("Flipped", false)
-								end
-							end)
 						end
 					elseif tg.crate then
 						Pickups.damageCrate(tg.crate, damage * falloff, e)
@@ -1598,7 +1742,7 @@ local function tickSustain(e: World.Entity, t: number, dt: number)
 	end
 	if r.burnDamage > 0 then
 		local x, z = World.position(e)
-		Combat.damage(e, r.burnDamage, World.entities[r.burnSourceId or -1], true, x, z)
+		Combat.damage(e, r.burnDamage, World.entities[r.burnSourceId or -1], true, x, z, true)
 	end
 end
 
@@ -1619,6 +1763,15 @@ local function wallDistance(w: Wall, x: number, z: number): number
 		return math.max(du, dv)
 	end
 	return math.sqrt(math.max(du, 0) ^ 2 + math.max(dv, 0) ^ 2)
+end
+
+-- Where the Earth Walls and husks stand, for the spawn finder.
+function Combat.wallPositions(): { Vector3 }
+	local out = {}
+	for _, w in walls do
+		table.insert(out, Vector3.new(w.cx, 0, w.cz))
+	end
+	return out
 end
 
 -- Is a robot of radius r at (x, z) touching an Earth Wall or husk?
@@ -1645,7 +1798,7 @@ end
 
 -- Boot ------------------------------------------------------------------------
 
--- A map swap (D81): every shot, Earth Wall and Spike Trap on the old map goes.
+-- A map swap (D81): every shot, Earth Wall, Spike Trap and fire on the old map goes.
 function Combat.clearAll()
 	for i = #projectiles, 1, -1 do
 		endProjectile(i, projectiles[i], true)
@@ -1659,6 +1812,14 @@ function Combat.clearAll()
 		end
 	end
 	table.clear(traps)
+	table.clear(lobs)
+	for _, p in pools do
+		p.part:Destroy()
+	end
+	table.clear(pools)
+	for _, e in World.entities do
+		e.condition.burnUntil = 0
+	end
 end
 
 function Combat.init()
@@ -1726,18 +1887,7 @@ function Combat.init()
 		for _, e in World.entities do
 			if e.alive and e.root then
 				local x, z = World.position(e)
-				if e.netUntil > 0 and t >= e.netUntil then
-					e.netUntil = 0
-					if e.model then
-						e.model:SetAttribute("Netted", false)
-					end
-				end
-				if e.markedUntil > 0 and t >= e.markedUntil then
-					e.markedUntil = 0
-					if e.model then
-						e.model:SetAttribute("Marked", false)
-					end
-				end
+				endTimed(e, t)
 				local N = Config.Weapons.netgun
 				local netted = if e.netUntil > 0 then (if e.isBoss then N.bossSlow else N.netSlow) else 1
 				local slow = if t < e.rootedUntil then 0 else math.min(netted, Combat2D.fieldFactor(x, z, e.id, fields, Config.Skills.skl_nullfield.robotSlow))
@@ -1779,6 +1929,7 @@ function Combat.init()
 		end
 		stepProjectiles(dt, fields)
 		tickTraps(t)
+		tickLobs(t)
 		flushSpawns()
 
 		aimAcc += dt

@@ -19,8 +19,8 @@ minutes.
   | Bomber | Nets that slow; blows itself up, then turns small and fast | Special |
 
 - **Upgrade cards** every second level: stats, mounted attachments (each robot class has its own pool),
-  skills (Dash, Shield Pulse, Earth Wall, Null Field, Flipper) and rare weapon variants (Laser Gun,
-  Battle Axe, Sledgehammer).
+  skills (Dash, Shield Pulse, Earth Wall, Null Field, Flipper) and rare main weapons (Laser Gun,
+  Battle Axe, Sledgehammer, Plasma Torch, Siege Cannon, Fire Net).
 - **Economy:** rare map coins and a coin chest, saved to your profile with ProfileStore. The Garage
   shows every robot's stats and lets you buy and equip them.
 - **Bosses:** Inferno Giant, Forge Titan and Grinder. Everyone who hits a boss shares the reward, and
@@ -56,6 +56,9 @@ luau-lsp analyze --platform roblox --sourcemap sourcemap.json --definitions "@ro
 Get `.types/globalTypes.d.luau` from the luau-lsp repository first. `lune run tests/duel-table` prints
 every ranged-vs-melee duel from the balance model, and `lune run tests/fit-curve` refits the XP curve.
 
+After changing a robot's numbers or adding a robot, run `lune run tests/sim/ladder` (3 minutes). Bots
+fight it out, and it fails when a robot is weaker than a cheaper one or far stronger than it.
+
 ## Debug commands
 
 They work for everyone in Studio and for `Config.DebugUserIds` on live servers. Type `/help` in chat
@@ -64,7 +67,7 @@ for the full list. A few useful ones:
 | Command | Effect |
 |---|---|
 | `/robot bomber` | Swap your robot |
-| `/lvl 50` / `/give <id>` | Jump to a level / apply any upgrade card |
+| `/lvl 50` / `/give` / `/give <id>` | Jump to a level / list the cards your robot can take / apply one |
 | `/dummy 5` / `/showcase` | Target robots / a line-up of sample robots |
 | `/coins 500` / `/resetprofile` | Add coins / reset your saved profile |
 | `/boss forge` / `/killboss` / `/hazard saws` | Summon a boss / beat it / start a hazard |

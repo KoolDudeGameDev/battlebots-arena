@@ -27,6 +27,7 @@ local ClientState = {
 		garage: (open: boolean?) -> (),
 		garageRefresh: () -> (),
 		kick: (entityId: number) -> (), -- a shot left this robot's gun (recoil)
+		gunShot: (entityId: number, x: number, z: number) -> Vector3?, -- where a shot of the main gun visibly leaves
 		mountShot: (entityId: number, weapon: string, angle: number) -> Vector3?, -- a mount fired: its muzzle (D82)
 	},
 }

@@ -3,7 +3,6 @@
 -- when the server says it hit something. Purely visual.
 
 local CollectionService = game:GetService("CollectionService")
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
@@ -23,24 +22,29 @@ local HEIGHT = 3
 local RECORD = 37 -- must match SPAWN_RECORD in server Combat
 local FIELD_SLOW = Config.Skills.skl_nullfield.projectileSlow
 local NET = Config.Weapons.netgun
-local NET_CODE = NET.code
 
--- trail = seconds a streak lingers behind the shot; sound = the sound leaving the gun.
+-- trail = seconds a streak lingers behind the shot; sound = the sound leaving the gun;
+-- net = opens and comes down in flight; burning = trails fire; flash = a bigger muzzle flash.
 local LOOKS = {
 	[1] = { size = Vector3.new(0.5, 0.5, 1.8), color = Color3.fromRGB(255, 235, 120), trail = 0.08, sound = "Blaster" }, -- blaster
 	[2] = { size = Vector3.new(0.35, 0.35, 1.2), color = Color3.fromRGB(230, 230, 255), trail = 0.06, sound = "Gatling" }, -- gatling
 	[3] = { size = Vector3.new(0.45, 0.45, 1.5), color = Color3.fromRGB(235, 232, 220), rocket = true, corkscrew = true, sound = "RocketLaunch" }, -- Rocket Pod mini-rockets (D78, D82)
 	[4] = { size = Vector3.new(0.55, 0.55, 2.0), color = Color3.fromRGB(255, 150, 40), trail = 0.1, sound = "Blaster" }, -- ricochet
 	[5] = { size = Vector3.new(0.3, 0.3, 4.5), color = Color3.fromRGB(90, 230, 255), trail = 0.15, sound = "Railgun" }, -- railgun
-	[6] = { size = Vector3.new(3.0, 0.3, 1.2), color = Color3.fromRGB(170, 140, 90), sound = "NetLaunch" }, -- Bomber net (grows as it opens)
+	[6] = { size = Vector3.new(3.0, 0.3, 1.2), color = Color3.fromRGB(170, 140, 90), net = true, sound = "NetLaunch" }, -- Bomber net (grows as it opens)
 	[7] = { size = Vector3.new(1.5, 1.5, 4.8), color = Color3.fromRGB(235, 232, 220), rocket = true, sound = "RocketLaunch" }, -- Bombard rockets, doubled (D80)
 	[8] = { size = Vector3.new(0.3, 0.3, 0.9), color = Color3.fromRGB(255, 190, 80), trail = 0.05, sound = "Gatling" }, -- Bomber core's Scrap Cannon pellets (D84)
+	[10] = { size = Vector3.new(1.1, 1.1, 3.0), color = Color3.fromRGB(255, 200, 110), trail = 0.25, flash = 12, sound = "SiegeCannon" }, -- the Bombard's Siege Cannon shell (D111)
+	[11] = { size = Vector3.new(3.0, 0.3, 1.2), color = Color3.fromRGB(255, 120, 40), net = true, burning = true, sound = "NetLaunch" }, -- the Bomber's Fire Net (D111)
 }
 LOOKS[Config.RicochetBounceCode] = LOOKS[Config.RicochetCode] -- a bounce looks like the shot that bounced
 -- Shots fly level at the height they leave the gun (D82: they used to dip to a fixed
 -- plane, which read as curving). A mount's shot starts at that mount's muzzle and
 -- closes onto the server's line over MUZZLE_BLEND studs, in a straight line.
 local MUZZLE_BLEND = 10
+-- A thrown net is the exception: it comes down to NET_LOW over NET_DROP studs, onto the
+-- robots it catches (the Bomber's launcher sits higher than most of them stand).
+local NET_LOW, NET_DROP = 3, 16
 -- Which mount fires each kind of shot (D82); other kinds come from the main gun.
 local MOUNT_OF: { [number]: string } = { [2] = "wpn_gatling", [3] = "wpn_rocket", [5] = "wpn_railgun" }
 
@@ -49,7 +53,6 @@ type Live = { part: Part, x: number, z: number, dx: number, dz: number, speed: n
 local live: { [number]: Live } = {}
 local pools: { [number]: { Part } } = {}
 local folder: Folder
-local player = Players.LocalPlayer
 -- The same cover the server uses: the current map's layout (D81), minus the
 -- pieces a boss has smashed.
 local Workspace = game:GetService("Workspace")
@@ -156,6 +159,19 @@ local function acquire(code: number): Part
 		trail.Transparency = NumberSequence.new(0.3, 1)
 		trail.Enabled = false
 		trail.Parent = p
+	elseif look.burning then
+		local fire = Instance.new("ParticleEmitter")
+		fire.Name = "Exhaust"
+		fire.Texture = "rbxasset://textures/particles/fire_main.dds"
+		fire.Rate = 70
+		fire.Speed = NumberRange.new(0, 2)
+		fire.Lifetime = NumberRange.new(0.2, 0.35)
+		fire.LightEmission = 1
+		fire.Size = NumberSequence.new(1.8, 0.3)
+		fire.Color = ColorSequence.new(Color3.fromRGB(255, 220, 120), Color3.fromRGB(255, 80, 20))
+		fire.Rotation = NumberRange.new(0, 360)
+		fire.Enabled = false
+		fire.Parent = p
 	end
 	p.Parent = folder
 	return p
@@ -169,25 +185,14 @@ local function setEffects(p: Part, on: boolean)
 		trail.Enabled = on
 		trail:Clear()
 	end
-	local tail = p:FindFirstChild("Tail")
-	local fire = tail and tail:FindFirstChild("Exhaust") :: ParticleEmitter?
+	local fire = p:FindFirstChild("Exhaust", true) :: ParticleEmitter?
 	if fire then
 		fire.Enabled = on
 	end
 end
 
--- The robot that fired a shot, by its entity id.
-local function ownerModel(owner: number): Model?
-	for _, m in CollectionService:GetTagged("Robot") do
-		if m:IsA("Model") and m:GetAttribute("EntityId") == owner then
-			return m
-		end
-	end
-	return nil
-end
-
--- What a shot that the server ended (it hit a robot or crate) looks like (D75).
--- Rockets explode and nets land through their own server effects.
+-- What a shot that the server ended (it hit a robot or crate) looks like (D75). The rest
+-- have no entry: rockets and shells explode, and nets land, through their own server effects.
 local HIT_STYLE = { [1] = "robot", [2] = "robot", [4] = "robot", [5] = "robot", [8] = "robot", [Config.RicochetBounceCode] = "robot" }
 
 -- A shot hitting cover: chips, dust or leaves, and the sound of what it is made of.
@@ -260,29 +265,23 @@ function Projectiles.init(fx: Folder)
 			local dx, dz = math.cos(angle), math.sin(angle)
 			-- Your own shots leave from where your robot is now, not where the server
 			-- last saw it (that lags by about a round trip while you drive, D78).
-			local model = ownerModel(owner)
-			local root = model and model.PrimaryPart
+			local gun = if ClientState.actions.gunShot then ClientState.actions.gunShot(owner, x, z) else nil
 			-- A bounced Blaster shot starts where it hit, not at a gun.
 			local fromGun = code ~= Config.RicochetBounceCode
-			if fromGun and model and root and model == player.Character then
-				local vel = root.AssemblyLinearVelocity
-				local lag = math.min(0.3, player:GetNetworkPing() * 2)
-				x += vel.X * lag
-				z += vel.Z * lag
+			if fromGun and gun then
+				x, z = gun.X, gun.Z
 			end
 			-- Where the shot visibly leaves: a mount's muzzle (which also swings to face
 			-- the shot), else the main gun's height above the server's start point.
 			local mount = MOUNT_OF[code]
 			local muzzle = if mount and ClientState.actions.mountShot then ClientState.actions.mountShot(owner, mount, angle) else nil
-			local body = model and model:FindFirstChild("Body")
-			local gun = body and body:FindFirstChild("Gun")
-			local y0 = if muzzle then muzzle.Y elseif gun and gun:IsA("BasePart") then gun.Position.Y else HEIGHT
+			local y0 = if muzzle then muzzle.Y elseif gun then gun.Y else HEIGHT
 			local offX, offZ = 0, 0
 			if muzzle then
 				offX, offZ = muzzle.X - x, muzzle.Z - z
 			end
 			local p = acquire(code)
-			if code == NET_CODE then
+			if look.net then
 				p.Size = look.size
 			end
 			local pos = Vector3.new(x + offX, y0, z + offZ)
@@ -295,6 +294,9 @@ function Projectiles.init(fx: Folder)
 			Sfx.at(look.sound, pos)
 			if not mount and fromGun and ClientState.actions.kick then
 				ClientState.actions.kick(owner)
+			end
+			if fromGun and not look.rocket and not look.net then
+				Vfx.muzzle(pos, dx, dz, look.flash or (if mount then 2 else 4))
 			end
 			if look.rocket then
 				Vfx.puff(pos.X - dx * 2, pos.Z - dz * 2, if look.corkscrew then 0.8 else 1.2, "none")
@@ -360,13 +362,14 @@ function Projectiles.init(fx: Folder)
 					surface = SURFACE[kind or ""] or "stone"
 				end
 			end
-			if blocked and not (LOOKS[l.code] or LOOKS[1]).rocket and l.code ~= NET_CODE then
+			if blocked and HIT_STYLE[l.code] then
 				coverHit(x2, z2, surface, l)
 			end
 			l.x, l.z = x2, z2
 			l.remaining -= step
 			l.flown += step
-			if l.code == NET_CODE then -- the net opens in flight, as on the server (D72)
+			local look = LOOKS[l.code]
+			if look.net then -- the net opens in flight, as on the server (D72)
 				local r = math.min(NET.openRadius, NET.radius + l.flown * NET.openPerStud)
 				l.part.Size = Vector3.new(r * 2, 0.3, math.max(1.2, r * 0.8))
 			end
@@ -382,7 +385,10 @@ function Projectiles.init(fx: Folder)
 					headX, headZ = l.dx * MUZZLE_BLEND - l.offX, l.dz * MUZZLE_BLEND - l.offZ
 				end
 				local py = l.y0
-				if (LOOKS[l.code] or LOOKS[1]).corkscrew then -- mini-rockets wobble as they fly
+				if look.net then
+					py += (math.min(NET_LOW, l.y0) - l.y0) * math.min(1, l.flown / NET_DROP) ^ 2
+				end
+				if look.corkscrew then -- mini-rockets wobble as they fly
 					local w = math.min(1, l.flown / 6) * 0.35
 					local a = l.spin + l.flown * 0.5
 					px += -l.dz * math.cos(a) * w

@@ -23,6 +23,22 @@ return function(test)
 		assert(not cards("scorcher").stat_firerate, "the flame sprays at a fixed pace")
 	end)
 
+	test("Overdrive (D110): what Extra Barrel is to guns, for melee and flame: more damage with everything", function()
+		assert(cards("brawler").stat_overdrive and cards("scorcher").stat_overdrive)
+		assert(not cards("rookie").stat_overdrive and not cards("bombard").stat_overdrive, "guns have Extra Barrel")
+		assert(not cards("bomber").stat_overdrive, "the Bomber's blast grows with Pressure")
+		local def = Upgrades.byId.stat_overdrive
+		assert(def.rarity == "Rare" and def.weight == Upgrades.byId.stat_barrels.weight and def.max == Upgrades.byId.stat_barrels.max)
+		for _, id in { "brawler", "scorcher" } do
+			local function mult(stacks): number
+				return Stats.compute(Config, { stacks = stacks, chassis = Chassis.byId[id] }, 50).damageMult
+			end
+			local per = Config.StatPerStack.stat_overdrive
+			assert(math.abs(mult({ stat_overdrive = 4 }) / mult({}) - (1 + 4 * per)) < 1e-9)
+			assert(math.abs(mult({ stat_overdrive = 2, stat_damage = 8 }) / mult({ stat_damage = 8 }) - (1 + 2 * per)) < 1e-9, "it multiplies with the Damage card")
+		end
+	end)
+
 	test("the Range card is worded for each weapon", function()
 		local gun, melee, flame = cards("rookie").stat_range.text, cards("brawler").stat_range.text, cards("scorcher").stat_range.text
 		assert(gun ~= melee and melee ~= flame and gun ~= flame, "three different wordings")
@@ -30,11 +46,12 @@ return function(test)
 		assert(flame:lower():find("flame"), flame)
 	end)
 
-	test("Wider Flames: Scorcher only, and it widens the cone", function()
+	test("Wider Flames: Scorcher only, and it widens the cone by a share, so the Plasma Torch stays narrow", function()
 		assert(cards("scorcher").stat_cone and not cards("rookie").stat_cone and not cards("brawler").stat_cone)
 		local s0 = Stats.compute(Config, { stacks = {}, chassis = Chassis.byId.scorcher }, 0)
 		local s3 = Stats.compute(Config, { stacks = { stat_cone = 3 }, chassis = Chassis.byId.scorcher }, 0)
-		assert(s3.coneBonus == 3 * Config.StatPerStack.stat_cone and s0.coneBonus == 0)
+		assert(math.abs(s3.coneMult - (1 + 3 * Config.StatPerStack.stat_cone)) < 1e-9 and s0.coneMult == 1)
+		assert(math.abs(Config.Weapons.flamer.coneDegrees * Config.StatPerStack.stat_cone - 8) < 1e-9, "8 degrees a card on the flamethrower, as before")
 	end)
 
 	test("Flipper: a defensive skill for everyone but the Bomber (D72)", function()

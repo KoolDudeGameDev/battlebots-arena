@@ -60,6 +60,113 @@ return function(test)
 		assert(near(RobotMotion.fieldOpen(M, 0.15), 1 - 0.5 ^ 3))
 	end)
 
+	-- Driving (D102) -------------------------------------------------------------
+
+	test("robot motion: a wheel turns exactly as far as its robot drives", function()
+		local r = 1.1
+		assert(near(RobotMotion.wheelTurn(2 * math.pi * r, r) % (2 * math.pi), 0), "one circumference is one turn")
+		assert(RobotMotion.wheelTurn(1, r) < 0, "the front is -Z, so rolling forward is a negative turn about X")
+		assert(near(RobotMotion.wheelTurn(-1, r), -RobotMotion.wheelTurn(1, r)), "and backing up undoes it")
+	end)
+
+	test("robot motion: track cleats slide forward with the drive and repeat every gap", function()
+		local gap = 0.8
+		assert(near(RobotMotion.cleatSlide(0, gap), 0))
+		assert(near(RobotMotion.cleatSlide(0.3, gap), -0.3), "forward is -Z")
+		assert(near(RobotMotion.cleatSlide(gap, gap), 0), "a whole gap looks the same as none")
+		for i = -200, 200 do
+			assert(math.abs(RobotMotion.cleatSlide(i * 0.037, gap)) <= gap / 2 + 1e-9, "never slides more than half a gap, so no cleat leaves the track")
+		end
+	end)
+
+	test("robot motion: treads never seem to run backwards, even on a slow screen", function()
+		assert(RobotMotion.readable(0.1, 1) == 0.1, "slow rolling is shown as it is")
+		assert(RobotMotion.readable(0.9, 1) < 0.5 and RobotMotion.readable(-0.9, 1) > -0.5, "fast rolling stays under half a pattern per frame")
+	end)
+
+	test("robot motion: front wheels point the way the robot moves, forward or backing up", function()
+		local most = math.rad(M.steerDegrees)
+		assert(RobotMotion.steer(M, 0, 0) == 0 and RobotMotion.steer(M, 20, 0) == 0)
+		assert(RobotMotion.steer(M, 20, 3) < 0, "drifting right turns them right (negative yaw)")
+		assert(RobotMotion.steer(M, 20, -3) > 0)
+		assert(RobotMotion.steer(M, -20, 3) > 0, "backing up to the right points them the other way")
+		assert(near(RobotMotion.steer(M, 0, 20), -most) and near(RobotMotion.steer(M, 0, -20), most), "and they stop at full lock")
+	end)
+
+	test("robot motion: pulling away lifts the nose, braking dips it, a turn rolls the body outward", function()
+		local s = { pitch = 3, roll = 4 }
+		local pitch, roll = RobotMotion.lean(M, s, 10, 0)
+		assert(pitch > 0 and roll == 0)
+		assert(RobotMotion.lean(M, s, -10, 0) < 0)
+		local _, left = RobotMotion.lean(M, s, 0, -10) -- gaining speed to the left: a left turn
+		assert(left < 0, "the right side drops")
+		local most = RobotMotion.lean(M, s, 1000, 0)
+		assert(near(most, math.rad(3)), "a dash or a knockback never leans it past its limit")
+	end)
+
+	test("robot motion: a spring settles on its target at any frame rate", function()
+		for _, s in Config.Presentation.suspension do
+			for _, fps in { 10, 30, 60, 144 } do
+				local x, v, peak = 0, 0, 0
+				for _ = 1, fps * 6 do
+					x, v = RobotMotion.spring(x, v, 1, s.hz, s.damping, 1 / fps)
+					assert(x == x and math.abs(x) < 2.2, "it never blows up")
+					peak = math.max(peak, x)
+				end
+				assert(math.abs(x - 1) < 0.01 and math.abs(v) < 0.1, `settles at {fps} fps`)
+				assert(peak > 1.005, "and overshoots first: it is a suspension, not a slider")
+			end
+		end
+		local x = RobotMotion.spring(0, 0, 1, 3, 0.4, 5)
+		assert(x == x and math.abs(x) < 3, "a five-second hitch doesn't throw it")
+	end)
+
+	test("robot motion: easing covers the same ground at any frame rate", function()
+		local function after(fps: number): number
+			local x = 0
+			for _ = 1, fps do
+				x = RobotMotion.ease(x, 10, 4, 1 / fps)
+			end
+			return x
+		end
+		assert(math.abs(after(20) - after(120)) < 1e-6)
+		assert(after(60) > 9.8 and after(60) < 10)
+	end)
+
+	test("robot motion: a bot glides through the server's updates at a steady speed", function()
+		-- A bot driving at 22 studs/s, seen through 20 updates a second on a 60 fps screen.
+		local g = RobotMotion.newGlide()
+		local shown, slowest, fastest = nil, math.huge, 0
+		for frame = 0, 240 do
+			local server = math.floor(frame / 3) * 22 / 20
+			local share, fresh = RobotMotion.glide(M, g, server, 1 / 60)
+			if fresh then
+				g.from, g.to = shown or server, server
+			end
+			local x = g.from + (g.to - g.from) * share
+			if shown and frame > 30 then
+				local step = x - shown
+				slowest, fastest = math.min(slowest, step), math.max(fastest, step)
+			end
+			shown = x
+		end
+		assert(near(slowest, 22 / 60) and near(fastest, 22 / 60), `every frame moves it the same: {slowest} to {fastest}`)
+	end)
+
+	test("robot motion: after a pause a bot sets off at once, not in slow motion", function()
+		local g = RobotMotion.newGlide()
+		RobotMotion.glide(M, g, 0, 1 / 60)
+		for _ = 1, 300 do -- stands still for five seconds
+			RobotMotion.glide(M, g, 0, 1 / 60)
+		end
+		RobotMotion.glide(M, g, 1.1, 1 / 60)
+		local share = 0
+		for _ = 1, 8 do
+			share = RobotMotion.glide(M, g, 1.1, 1 / 60)
+		end
+		assert(share == 1, "it reaches the first new position within the longest glide")
+	end)
+
 	test("robot motion: lamps blink on for the first half of each cycle", function()
 		assert(RobotMotion.blinkOn(0.2, 1) and not RobotMotion.blinkOn(0.7, 1))
 		assert(RobotMotion.blinkOn(1.3, 2) == false and RobotMotion.blinkOn(1.0, 2))

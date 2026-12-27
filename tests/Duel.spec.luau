@@ -9,8 +9,8 @@ local Duel = require("./Duel")
 -- pay: the charger ends with at most this much of its health.
 local CHARGER_LEFT = 0.5
 
--- The Bombard is out of the D66 duels since D85: Gregory chose a full damage buff
--- over keeping chargers ahead of it in open ground.
+-- The Bombard is out of the D66 duels since D85: Gregory chose damage over keeping chargers
+-- ahead of it in open ground. D113 took most of that back; at Lv 0 it still wins backing off.
 local EXEMPT = { bombard = true }
 
 local function pairs2(fn, all: boolean?)

@@ -16,6 +16,7 @@ local Vfx = require(script.Vfx)
 local Sfx = require(script.Sfx)
 local Hud = require(script.Hud)
 local Garage = require(script.Garage)
+local Scenery = require(script.Scenery)
 local Crosshair = require(script.Crosshair)
 local CrateBars = require(script.CrateBars)
 
@@ -27,6 +28,7 @@ fx.Parent = Workspace
 ClientState.actions.shake = CameraController.shake
 
 Sfx.init(fx) -- first: every other module may play sounds
+Scenery.init(fx)
 CameraController.init()
 InputController.init()
 Robots.init(fx)

@@ -3,6 +3,7 @@
 -- armor took it, BLOCK = it deflected.
 
 local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -26,6 +27,7 @@ local COLORS = {
 	trap = Color3.fromRGB(220, 60, 50), -- a Spike Trap snapping shut
 	net = Color3.fromRGB(170, 140, 90), -- a Bomber net landing
 	warn = Color3.fromRGB(255, 50, 40), -- a boss attack about to land here
+	mine = Color3.fromRGB(255, 205, 90), -- your own shell or bomb about to land here
 }
 
 local NUMBER_COLORS = {
@@ -190,8 +192,7 @@ local function show(targetId: number, x: number, z: number, amount: number, kind
 end
 
 -- A Laser Gun beam between two points.
-local function beam(x1: number, z1: number, x2: number, z2: number, color: Color3?, width: number?)
-	local a, b = Vector3.new(x1, 3, z1), Vector3.new(x2, 3, z2)
+local function beam(a: Vector3, b: Vector3, color: Color3, width: number)
 	local length = (b - a).Magnitude
 	if length < 0.1 then
 		return
@@ -203,8 +204,8 @@ local function beam(x1: number, z1: number, x2: number, z2: number, color: Color
 	p.CanTouch = false
 	p.CastShadow = false
 	p.Material = Enum.Material.Neon
-	p.Color = color or Color3.fromRGB(150, 220, 255)
-	p.Size = Vector3.new(width or 0.35, width or 0.35, length)
+	p.Color = color
+	p.Size = Vector3.new(width, width, length)
 	p.CFrame = CFrame.lookAt((a + b) / 2, b)
 	p.Parent = folder
 	local tween = TweenService:Create(p, TweenInfo.new(0.18), { Transparency = 1, Size = Vector3.new(0.05, 0.05, length) })
@@ -305,15 +306,18 @@ local function bolt(a: Vector3, b: Vector3)
 	Vfx.impact(b.X, b.Z, "shock", nil, nil, b.Y)
 end
 
--- The Bomber's fuse (D83): a red ring at the blast's exact reach follows it, pulsing
--- faster, the robot flashes red and beeps, for `seconds` until it detonates.
-local function fuse(x: number, z: number, radius: number, seconds: number, owner: any)
-	local model: Model? = nil
+-- The robot with this entity id, if it is here.
+local function robot(id: any): Model?
 	for _, m in CollectionService:GetTagged("Robot") do
-		if m:IsA("Model") and m:GetAttribute("EntityId") == owner then
-			model = m
+		if m:IsA("Model") and m:GetAttribute("EntityId") == id then
+			return m
 		end
 	end
+	return nil
+end
+
+-- A flat ring on the ground, `width` studs of it inside `radius`.
+local function groundRing(x: number, z: number, radius: number, width: number, color: Color3): (Part, CylinderHandleAdornment)
 	local anchor = Instance.new("Part")
 	anchor.Anchored = true
 	anchor.CanCollide = false
@@ -326,11 +330,135 @@ local function fuse(x: number, z: number, radius: number, seconds: number, owner
 	local ring = Instance.new("CylinderHandleAdornment")
 	ring.Adornee = anchor
 	ring.Radius = radius
-	ring.InnerRadius = math.max(0, radius - 1)
+	ring.InnerRadius = math.max(0, radius - width)
 	ring.Height = 0.1
 	ring.CFrame = CFrame.Angles(math.rad(90), 0, 0)
-	ring.Color3 = COLORS.warn
+	ring.Color3 = color
 	ring.Parent = anchor
+	return anchor, ring
+end
+
+-- A part in the air: a shell, a bomb, a spear or its chain.
+local function flying(shape: Enum.PartType, size: Vector3, color: Color3): Part
+	local p = Instance.new("Part")
+	p.Shape = shape
+	p.Size = size
+	p.Color = color
+	p.Material = Enum.Material.Metal
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Parent = folder
+	return p
+end
+
+-- Mortar shells and Fire Bombs (D110): the shot climbs out of its mount and comes down where
+-- the server bursts it `seconds` later, inside a ring of its exact reach that fills up as it
+-- falls: red, or yellow for your own.
+local LOBS = {
+	mortar = { mount = "wpn_mortar", sound = "MortarLaunch", shape = Enum.PartType.Block, size = Vector3.new(0.7, 0.7, 1.7), color = Color3.fromRGB(80, 86, 62), trail = Color3.fromRGB(200, 196, 186) },
+	firebomb = { mount = "wpn_firebomb", sound = "BombThrow", shape = Enum.PartType.Ball, size = Vector3.one * 1.2, color = Color3.fromRGB(176, 42, 30), trail = Color3.fromRGB(255, 140, 40) },
+	trapthrow = { mount = "wpn_traps", sound = "BombThrow", shape = Enum.PartType.Block, size = Vector3.one * 0.8, color = Color3.fromRGB(150, 152, 158), trail = Color3.fromRGB(230, 60, 45) },
+}
+
+local function lob(kind: string, x: number, z: number, radius: number, seconds: number, owner: any)
+	local look = LOBS[kind]
+	local model = robot(owner)
+	local root = model and model.PrimaryPart
+	local from = Vector3.new(x, 3, z)
+	if root then
+		local mountShot = ClientState.actions.mountShot
+		from = mountShot and mountShot(owner, look.mount, math.atan2(z - root.Position.Z, x - root.Position.X)) or root.Position
+	end
+	Sfx.at(look.sound, from)
+	local anchor, ring = groundRing(x, z, radius, 0.6, if model and model == Players.LocalPlayer.Character then COLORS.mine else COLORS.warn)
+	ring.Transparency = 0.6
+	local shot = flying(look.shape, look.size, look.color)
+	local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+	a0.Position, a1.Position = Vector3.new(0, 0.3, 0), Vector3.new(0, -0.3, 0)
+	a0.Parent, a1.Parent = shot, shot
+	local trail = Instance.new("Trail")
+	trail.Attachment0, trail.Attachment1 = a0, a1
+	trail.Lifetime = 0.35
+	trail.Color = ColorSequence.new(look.trail)
+	trail.Transparency = NumberSequence.new(0.35, 1)
+	trail.Parent = shot
+	local to = Vector3.new(x, 0.5, z)
+	local climb = 6 + (to - from).Magnitude * 0.25
+	local function at(t: number): Vector3
+		return from:Lerp(to, t) + Vector3.new(0, climb * 4 * t * (1 - t), 0)
+	end
+	shot.CFrame = CFrame.lookAt(from, at(0.02))
+	local start = os.clock()
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function()
+		local t = (os.clock() - start) / seconds
+		if t >= 1 then
+			conn:Disconnect()
+			anchor:Destroy()
+			shot:Destroy()
+			return
+		end
+		shot.CFrame = CFrame.lookAt(at(t), at(t + 0.02))
+		ring.InnerRadius = (radius - 0.6) * (1 - t)
+	end)
+end
+
+-- The Harpoon (D110): a spear on a chain, from its mount to the robot it caught, tight while
+-- that robot is dragged in, then gone. It follows both bodies as they are drawn.
+local REEL_TIME, SPEAR_TIME = 0.5, 0.08
+
+local function drawnBody(model: Model?): BasePart?
+	local body = model and model:FindFirstChild("Body")
+	return (body and body:FindFirstChild("Carriage") or (model and model.PrimaryPart)) :: BasePart?
+end
+
+local function harpoon(x: number, z: number, targetId: number, tx: number, tz: number, owner: any)
+	local shooter, target = drawnBody(robot(owner)), drawnBody(robot(targetId))
+	local mountShot = ClientState.actions.mountShot
+	local muzzle = mountShot and mountShot(owner, "wpn_harpoon", math.atan2(tz - z, tx - x)) or Vector3.new(x, 3, z)
+	local held = shooter and shooter.CFrame:PointToObjectSpace(muzzle)
+	Sfx.at("Harpoon", muzzle)
+	local chain = flying(Enum.PartType.Block, Vector3.new(0.2, 0.2, 1), Color3.fromRGB(88, 90, 96))
+	local spear = flying(Enum.PartType.Block, Vector3.new(0.35, 0.35, 2.4), Color3.fromRGB(205, 210, 215))
+	local start, struck = os.clock(), false
+	local function draw(t: number)
+		local a = if shooter and held and shooter.Parent then shooter.CFrame:PointToWorldSpace(held) else muzzle
+		local b = if target and target.Parent then target.Position else Vector3.new(tx, 3, tz)
+		local way = b - a
+		if way.Magnitude < 0.5 then
+			return
+		end
+		local tip = a + way * math.min(1, t / SPEAR_TIME)
+		spear.CFrame = CFrame.lookAt(tip, tip + way)
+		chain.Size = Vector3.new(0.2, 0.2, math.max(0.1, (tip - a).Magnitude))
+		chain.CFrame = CFrame.lookAt((a + tip) / 2, (a + tip) / 2 + way)
+		if not struck and t >= SPEAR_TIME then
+			struck = true
+			Vfx.sparks(b.X, b.Z, 8)
+		end
+	end
+	draw(0)
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function()
+		local t = os.clock() - start
+		if t >= REEL_TIME then
+			conn:Disconnect()
+			chain:Destroy()
+			spear:Destroy()
+			return
+		end
+		draw(t)
+	end)
+end
+
+-- The Bomber's fuse (D83): a red ring at the blast's exact reach follows it, pulsing
+-- faster, the robot flashes red and beeps, for `seconds` until it detonates.
+local function fuse(x: number, z: number, radius: number, seconds: number, owner: any)
+	local model = robot(owner)
+	local anchor, ring = groundRing(x, z, radius, 1, COLORS.warn)
 	local glow: Highlight? = nil
 	if model then
 		local h = Instance.new("Highlight")
@@ -377,15 +505,24 @@ function Effects.init(fx: Folder)
 		end
 		if kind == "fuse" then
 			fuse(x, z, radius, if type(x2) == "number" then x2 else 0.8, owner)
+		elseif LOBS[kind] then
+			lob(kind, x, z, radius, if type(x2) == "number" then math.max(0.1, x2) else 1, owner)
+		elseif kind == "harpoon" then
+			if type(x2) == "number" and type(z2) == "number" then
+				harpoon(x, z, radius, x2, z2, owner) -- its fourth value is the robot it caught, not a radius
+			end
 		elseif kind == "detonation" then
 			Sfx.at("BigExplosion", Vector3.new(x, 3, z))
 			Vfx.detonation(x, z, radius)
 		elseif kind == "beam" or kind == "laser" then
 			if type(x2) == "number" and type(z2) == "number" then
 				if kind == "laser" then
-					beam(x, z, x2, z2, Color3.fromRGB(255, 50, 70), 0.6)
-					Vfx.impact(x2, z2, "laser")
-					Sfx.at("Laser", Vector3.new(x, 3, z))
+					-- Level, at the height of the gun it leaves.
+					local gunShot = ClientState.actions.gunShot
+					local from = type(owner) == "number" and gunShot and gunShot(owner, x, z) or Vector3.new(x, 3, z)
+					beam(from, Vector3.new(x2, from.Y, z2), Color3.fromRGB(255, 50, 70), 0.6)
+					Vfx.impact(x2, z2, "laser", nil, nil, from.Y)
+					Sfx.at("Laser", from)
 				else
 					-- The first jump starts at the coil on the robot (it swings to face the target).
 					local from = Vector3.new(x, 3, z)

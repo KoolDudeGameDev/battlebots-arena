@@ -54,8 +54,26 @@ The weapon a robot is built around and fires with the trigger (blaster, rockets,
 _Avoid_: Primary, gun
 
 **Mount**:
-An extra weapon from an upgrade card, fixed on the hull, that works on its own: guns pick a target in front, melee mounts hit what they touch, traps drop as you drive, and the Shield Generator only guards.
+An extra weapon from an upgrade card, fixed on the hull, that works on its own: guns pick a target in front, the Mortar, Fire Bomb and Spike Traps are lobbed at one, the Harpoon drags one in, melee mounts hit what they touch, and the Shield Generator only guards.
 _Avoid_: Attachment, turret, secondary
+
+### What players see
+
+**Body**:
+The robot as drawn: hull, turret, wheels and weapons. Each client builds it; it never collides.
+_Avoid_: Model, skin (nothing about it is cosmetic choice yet)
+
+**Look**:
+The short text the server writes that says which body to build: robot, level band, weapons and ranks.
+_Avoid_: Build (that is the cards a player picked)
+
+**Cover**:
+A piece of the map that stops robots and shots. The server keeps its shape, each client draws its art.
+_Avoid_: Obstacle, prop
+
+**Overhead**:
+A drawn part above the play field, such as a tree crown or an arch, that the camera sees through.
+_Avoid_: Canopy (only tree crowns)
 
 ### Who is in the arena
 

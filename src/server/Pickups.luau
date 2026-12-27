@@ -8,6 +8,7 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Condition = require(Shared.Condition)
+local Combat2D = require(Shared.Combat2D)
 local Remotes = require(Shared.Remotes)
 local World = require(script.Parent.World)
 local Arena = require(script.Parent.Arena)
@@ -224,13 +225,53 @@ local function buildScrap(kind: string, x: number, z: number, radius: number): M
 	return model
 end
 
+-- The crate a circle of radius r at (x, z) overlaps, if any.
+function Pickups.crateAt(x: number, z: number, r: number): Crate?
+	for _, c in Pickups.crates do
+		if c.alive and (c.x - x) ^ 2 + (c.z - z) ^ 2 < (c.radius + r) ^ 2 then
+			return c
+		end
+	end
+	return nil
+end
+
+-- How far along the line (0..1) the first crate is, each grown by pad, or nil.
+function Pickups.cratesAt(x1: number, z1: number, x2: number, z2: number, pad: number): number?
+	local best: number? = nil
+	for _, c in Pickups.crates do
+		local t = if c.alive then Combat2D.segmentCircle(x1, z1, x2, z2, c.x, c.z, c.radius + pad) else nil
+		if t and (best == nil or t < best) then
+			best = t
+		end
+	end
+	return best
+end
+
+local function robotAt(x: number, z: number, r: number): boolean
+	for _, e in World.entities do
+		if e.alive and e.root then
+			local ex, ez = World.position(e)
+			if (ex - x) ^ 2 + (ez - z) ^ 2 < (World.hitRadius(e, Config) + r) ^ 2 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function placeCrate(c: Crate)
 	if c.alive or mode ~= "overworld" then
 		return -- already placed (e.g. /chest moved it here before the respawn timer)
 	end
 	local def = defOf(c.kind)
 	local zone = def.zones[rng:NextInteger(1, #def.zones)]
-	local x, z = Arena.randomPointInZone(zone, rng, def.size)
+	local x, z
+	for _ = 1, 10 do -- never on top of a robot or another crate (D105)
+		x, z = Arena.randomPointInZone(zone, rng, def.size)
+		if not Pickups.crateAt(x, z, def.radius) and not robotAt(x, z, def.radius + 1) then
+			break
+		end
+	end
 	c.x, c.z = x, z
 	c.hp, c.maxHp = def.hp, def.hp
 	c.alive = true

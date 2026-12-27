@@ -23,7 +23,9 @@
 --   Notice           text                                      a system line in chat
 --   Knockback        dx, dz                                    studs to push your own robot
 --   Effect "beam"    kind, x1, z1, 0, x2, z2, ownerId?         Shock Coil chain segment (ownerId on the first)
---   Effect "laser"   kind, x1, z1, 0, x2, z2                   Laser Gun beam (10 per second while firing)
+--   Effect "laser"   kind, x1, z1, 0, x2, z2, ownerId          Laser Gun beam (10 per second while firing)
+--   Effect "mortar", "firebomb", "trapthrow"   kind, x, z, radius, airTime, 0, ownerId   a shell, bomb or trap lands at x, z in airTime s (D110)
+--   Effect "harpoon" kind, x, z, targetId, tx, tz, ownerId     the chain from its owner at x, z to the robot it caught at tx, tz (D110)
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")

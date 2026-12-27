@@ -9,7 +9,7 @@ require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes")) -- cre
 
 local World = require(script.World)
 local Arena = require(script.Arena)
-local RobotBuilder = require(script.RobotBuilder)
+local RobotModel = require(script.RobotModel)
 local Guard = require(script.Guard)
 local Pickups = require(script.Pickups)
 local Combat = require(script.Combat)
@@ -43,7 +43,7 @@ World.hooks.addCoins = function(e, amount)
 end
 
 Arena.build()
-RobotBuilder.installStarterCharacter()
+RobotModel.installStarterCharacter()
 Guard.init()
 Pickups.init()
 Combat.init()

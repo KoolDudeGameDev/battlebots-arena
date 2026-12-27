@@ -206,6 +206,11 @@ end
 -- Upgrade cards sit at the bottom; HudLayout places them (D91).
 local CARD_W = SIZES.cardW
 
+local function openTray()
+	trayCollapsed = false
+	offerShownAt = os.clock()
+end
+
 local function buildTray()
 	tray = new("Frame", {
 		Name = "Tray",
@@ -245,10 +250,7 @@ local function buildTray()
 		AutoButtonColor = true,
 	}, gui)
 	corner(collapsed, 20)
-	collapsed.Activated:Connect(function()
-		trayCollapsed = false
-		offerShownAt = os.clock()
-	end)
+	collapsed.Activated:Connect(openTray)
 end
 
 local function fillTray(offer)
@@ -297,6 +299,10 @@ function Hud.pick(index: number)
 	end
 	if s.offer.id == pickedOfferId then
 		return -- already picked; waiting for the next offer
+	end
+	if trayCollapsed then
+		openTray() -- a key never picks a card you can't see
+		return
 	end
 	pickedOfferId = s.offer.id
 	Remotes.PickUpgrade:FireServer(s.offer.id, index)

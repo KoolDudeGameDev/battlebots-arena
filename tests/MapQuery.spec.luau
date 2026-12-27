@@ -39,6 +39,25 @@ return function(test)
 		assert(not MapQuery.inLava(map, 108, 0))
 	end)
 
+	test("outOfSolid: a boss is pushed out of cover that can't break, the shortest way (D105)", function()
+		local map = {
+			boxes = { { id = 1, cx = 0, cz = 0, ux = c45, uz = s45, hu = 5, hv = 5 }, { id = 2, cx = 50, cz = 0, ux = 1, uz = 0, hu = 5, hv = 5, d = true } },
+			circles = { { id = 1, x = 0, z = 40, r = 6 } },
+		}
+		local x, z = MapQuery.outOfSolid(map, 4 * c45, 4 * s45, 3) -- inside the turned box, nearest its +u face
+		assert(near(x, 8 * c45, 1e-6) and near(z, 8 * s45, 1e-6), `box: {x}, {z}`)
+		x, z = MapQuery.outOfSolid(map, 7 * c45, 7 * s45, 3) -- outside, but closer than its radius
+		assert(near(x, 8 * c45, 1e-6) and near(z, 8 * s45, 1e-6), `edge: {x}, {z}`)
+		x, z = MapQuery.outOfSolid(map, 5, 40, 9)
+		assert(near(x, 15, 1e-6) and near(z, 40, 1e-6), `circle: {x}, {z}`)
+		x, z = MapQuery.outOfSolid(map, 0, 40, 9) -- dead centre: any way out will do
+		assert(near(math.sqrt(x * x + (z - 40) ^ 2), 15, 1e-6), `centre: {x}, {z}`)
+		x, z = MapQuery.outOfSolid(map, 50, 0, 9)
+		assert(x == 50 and z == 0, "it smashes through cover that breaks")
+		x, z = MapQuery.outOfSolid(map, 100, 100, 9)
+		assert(x == 100 and z == 100, "nothing near: it stays")
+	end)
+
 	test("spawns: the one far from enemies wins", function()
 		local map = { spawns = { { x = 100, z = 0 }, { x = -100, z = 0 } } }
 		local x, z = MapQuery.pickSpawn(map, { { 90, 0 } }, 40, 1)

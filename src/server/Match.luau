@@ -22,7 +22,7 @@ local World = require(script.Parent.World)
 local Arena = require(script.Parent.Arena)
 local Guard = require(script.Parent.Guard)
 local Pickups = require(script.Parent.Pickups)
-local RobotBuilder = require(script.Parent.RobotBuilder)
+local RobotModel = require(script.Parent.RobotModel)
 local Combat = require(script.Parent.Combat)
 local Profiles = require(script.Parent.Profiles)
 
@@ -102,10 +102,10 @@ local function markDirty(e: World.Entity)
 	e.dirty = true
 end
 
--- How far the robot's main weapon reaches, measured from its centre.
+-- How far the robot's main weapon reaches, measured from its centre. The small Bomber's
+-- is its Scrap Cannon's, not the net's (D111).
 local function attackRange(e: World.Entity): number
-	local c = Chassis.byId[e.chassisId] or Chassis.byId[Chassis.default]
-	return Stats.attackRange(Config, Upgrades.primaryFor(e.build.stacks) or c.primary, e.stats, e.build)
+	return Stats.attackRange(Config, Combat.primaryOf(e), e.stats, e.build)
 end
 Match.attackRange = attackRange -- the Bots brain holds distance by it (D96)
 
@@ -162,18 +162,27 @@ local function setupModel(e: World.Entity, model: Model, color: Color3)
 	model:AddTag("Robot")
 end
 
+-- Where a robot appears: away from the others, never in a crate, an Earth Wall or a husk.
+local function findSpawn(e: World.Entity): (number, number)
+	local taken = Pickups.cratePositions()
+	for _, p in Combat.wallPositions() do
+		table.insert(taken, p)
+	end
+	return Arena.findSpawn(e.rng, taken)
+end
+
 local function randomColor(rng: Random): Color3
 	local c = Config.Robot.Colors[rng:NextInteger(1, #Config.Robot.Colors)]
 	return Color3.fromRGB(c[1], c[2], c[3])
 end
 
--- Rebuilds the robot's visible parts. Only the cosmetic Body folder changes;
--- the physical root never resizes, so levelling up no longer glitches.
+-- Shows the robot as it is now: clients rebuild its body if anything visible changed.
 local function redress(e: World.Entity)
 	local model = e.model
 	if model then
 		local color = model:GetAttribute("Color") or Color3.new(1, 1, 1)
-		RobotBuilder.dress(model, e.build, color, e.visualScale, e.chassisId, e.level)
+		e.visualScale = Stats.visualScale(Config, e.level) * Stats.bodySize(e.build)
+		RobotModel.show(model, e.build, color, e.visualScale, e.chassisId, e.level)
 		model:SetAttribute("VisualScale", e.visualScale)
 	end
 end
@@ -185,7 +194,6 @@ function Match.setSmall(e: World.Entity, small: boolean)
 	end
 	e.build.small = small
 	Match.refreshStats(e)
-	e.visualScale = Stats.visualScale(Config, e.level) * Stats.bodySize(e.build)
 	redress(e)
 	markDirty(e)
 end
@@ -231,7 +239,6 @@ function Match.setChassis(e: World.Entity, chassisId: string)
 		e.build.skill, e.build.skillRank = nil, 0
 	end
 	e.build.small = false
-	e.visualScale = Stats.visualScale(Config, e.level) * Stats.bodySize(e.build)
 	local oldMax = e.stats.maxHp
 	Match.refreshStats(e)
 	Condition.set(e.condition, { hp = math.clamp(e.condition.hp + e.stats.maxHp - oldMax, 1, e.stats.maxHp) })
@@ -240,18 +247,12 @@ function Match.setChassis(e: World.Entity, chassisId: string)
 	return true
 end
 
--- Spawn protection: a few seconds where nothing can hurt the robot.
+-- Spawn protection: a few seconds where nothing can hurt the robot (Combat ends it).
 local function protect(e: World.Entity)
-	local gen = e.generation
 	e.protectedUntil = now() + Config.Combat.SpawnProtection
 	if e.model then
 		e.model:SetAttribute("Protected", true)
 	end
-	task.delay(Config.Combat.SpawnProtection, function()
-		if e.generation == gen and e.model then
-			e.model:SetAttribute("Protected", false)
-		end
-	end)
 end
 
 -- Spawns (or respawns) a player at Level 0 at a spawn point of the current map.
@@ -307,11 +308,11 @@ local function spawnPlayer(e: World.Entity, keep: boolean?)
 		return
 	end
 
-	local x, z = Arena.findSpawn(e.rng, Pickups.cratePositions())
+	local x, z = findSpawn(e)
 	local y = Config.Robot.HipHeight + Config.Robot.RootSize[2] / 2
 	model:PivotTo(CFrame.new(x, y, z))
 	local color = randomColor(e.rng)
-	RobotBuilder.dress(model, e.build, color, if keep then e.visualScale else 1, e.chassisId, if keep then e.level else 0)
+	RobotModel.show(model, e.build, color, e.visualScale, e.chassisId, e.level)
 	setupModel(e, model, color)
 	if keep then
 		model:SetAttribute("VisualScale", e.visualScale)
@@ -371,13 +372,7 @@ local function onLevelChanged(e: World.Entity)
 	Match.refreshStats(e)
 	Condition.heal(e.condition, math.max(0, e.stats.maxHp - oldMax), e.stats.maxHp)
 	Combat.syncHp(e)
-	local scale = Stats.visualScale(Config, e.level) * Stats.bodySize(e.build)
-	local dressed = (if e.model then e.model:GetAttribute("DressedLevel") else 0) :: number?
-	local bandChanged = math.floor(e.level / 20) ~= math.floor((dressed or 0) / 20) -- level-band look (Lv 20, 40, ...)
-	if scale ~= e.visualScale or bandChanged then
-		e.visualScale = scale
-		redress(e)
-	end
+	redress(e) -- it grows every 5 levels and gains trim every 20
 end
 
 function Match.addXp(e: World.Entity, amount: number, source: string)
@@ -667,9 +662,11 @@ function Match.spawnDummy(x: number, z: number, opts: DummyOptions?)
 	e.name = o.name or "Dummy"
 	e.visualScale = Stats.visualScale(Config, e.level) * Stats.bodySize(e.build)
 	Condition.set(e.condition, { hp = DUMMY_HP })
-	local model = RobotBuilder.buildDummy(x, z, e.build, e.visualScale, e.chassisId, e.level)
+	local primer = Color3.fromRGB(118, 122, 116)
+	local model = RobotModel.anchored(e.name, x, z)
+	RobotModel.show(model, e.build, primer, e.visualScale, e.chassisId, e.level)
 	World.entities[e.id] = e
-	setupModel(e, model, Color3.fromRGB(118, 122, 116)) -- bare primer grey
+	setupModel(e, model, primer)
 	Condition.set(e.condition, { hp = DUMMY_HP, armor = e.stats.maxArmor })
 	Combat.syncHp(e)
 	Combat.syncArmor(e)
@@ -678,7 +675,8 @@ end
 
 -- A boss (Phase 4b, D74): a giant robot body that the Bosses service moves and
 -- fights with. It is an entity, so every weapon, net, trap and flip works on it.
-function Match.spawnBoss(def, x: number, z: number, maxHp: number): World.Entity
+function Match.spawnBoss(key: string, x: number, z: number, maxHp: number): World.Entity
+	local def = Config.Bosses.list[key]
 	local e = newEntity(nil)
 	e.isDummy = false
 	e.isBoss = true
@@ -687,6 +685,7 @@ function Match.spawnBoss(def, x: number, z: number, maxHp: number): World.Entity
 	e.bossMaxHp = maxHp
 	e.chassisId = def.chassis
 	e.build = emptyBuild(e.chassisId)
+	e.build.boss = key -- its own parts (client RobotBuilder.bossParts)
 	for id, n in def.stacks or {} do
 		e.build.stacks[id] = n
 	end
@@ -694,14 +693,15 @@ function Match.spawnBoss(def, x: number, z: number, maxHp: number): World.Entity
 		table.insert(e.build.mounts, weaponId)
 		e.build.stacks[weaponId] = 3
 	end
-	e.level = 100 -- the gold Lv 100 look; bosses give no underdog bonus
+	e.level = 100 -- bosses give no underdog bonus
 	e.name = def.name
 	e.visualScale = def.scale
 	Condition.set(e.condition, { hp = maxHp })
-	local model = RobotBuilder.buildDummy(x, z, e.build, e.visualScale, e.chassisId, e.level)
-	model.Name = def.name
+	local color = Color3.fromRGB(def.color[1], def.color[2], def.color[3])
+	local model = RobotModel.anchored(def.name, x, z)
+	RobotModel.show(model, e.build, color, e.visualScale, e.chassisId, e.level)
 	World.entities[e.id] = e
-	setupModel(e, model, Color3.fromRGB(def.color[1], def.color[2], def.color[3]))
+	setupModel(e, model, color)
 	Condition.set(e.condition, { hp = maxHp, armor = e.stats.maxArmor })
 	Combat.syncHp(e)
 	Combat.syncArmor(e)
@@ -723,11 +723,10 @@ function Match.spawnBot(name: string, chassisId: string): World.Entity
 	e.stats = Stats.compute(Config, e.build, 0)
 	e.visualScale = Stats.visualScale(Config, 0) * Stats.bodySize(e.build)
 	e.condition = Condition.new(e.stats.maxHp)
-	local x, z = Arena.findSpawn(e.rng, Pickups.cratePositions())
-	local model = RobotBuilder.buildDummy(x, z, e.build, e.visualScale, chassisId, 0)
-	model.Name = name
+	local x, z = findSpawn(e)
 	local color = randomColor(e.rng)
-	RobotBuilder.dress(model, e.build, color, e.visualScale, chassisId, 0)
+	local model = RobotModel.anchored(name, x, z)
+	RobotModel.show(model, e.build, color, e.visualScale, chassisId, 0)
 	World.entities[e.id] = e
 	setupModel(e, model, color)
 	Condition.set(e.condition, { hp = e.stats.maxHp })
@@ -839,7 +838,7 @@ local function onPlayerAdded(player: Player)
 		local e = newEntity(player)
 		World.entities[e.id] = e
 		World.byPlayer[player] = e
-		spawnPlayer(e)
+		respawnLater(e, 0) -- tried again if the character fails to load, like every later spawn
 	end)
 end
 
@@ -858,6 +857,7 @@ function Match.init()
 		World.entities[e.id] = nil
 		e.alive = false
 		e.generation += 1
+		World.hooks.removeHusk(e)
 		if e.model then
 			e.model:Destroy()
 		end

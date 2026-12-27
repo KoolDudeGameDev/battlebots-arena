@@ -20,6 +20,7 @@ local Condition = require(Shared.Condition)
 local HazardTiming = require(Shared.HazardTiming)
 local MapFlow = require(Shared.MapFlow)
 local MapQuery = require(Shared.MapQuery)
+local BotBrain = require(Shared.BotBrain)
 local MapLayouts = require(Shared.MapLayouts)
 local World = require(script.Parent.World)
 local Arena = require(script.Parent.Arena)
@@ -221,7 +222,7 @@ local function spawnArenaBoss(key: string)
 		end
 	end
 	local hp = HazardTiming.bossHp(B, levels)
-	local e = Match.spawnBoss(def, x, z, hp)
+	local e = Match.spawnBoss(key, x, z, hp)
 	active = {
 		e = e,
 		key = key,
@@ -324,6 +325,20 @@ local function smashCover(e: World.Entity)
 	end
 end
 
+-- Where a boss ends up after a step: it goes round the cover it can't smash (the corner
+-- walls, the Shredder Hub), turning aside at full speed when it meets it head-on (D105).
+local function stepped(e: World.Entity, x: number, z: number, dx: number, dz: number): (number, number)
+	local map, r = Arena.map(), World.hitRadius(e, Config)
+	local ox, oz = MapQuery.outOfSolid(map, x + dx, z + dz, r)
+	local inX, inZ = x + dx - ox, z + dz - oz -- how far into the cover the step went
+	local depth = math.sqrt(inX * inX + inZ * inZ)
+	if depth > 1e-6 then
+		dx, dz = BotBrain.slide(dx, dz, inX / depth, inZ / depth)
+		ox, oz = MapQuery.outOfSolid(map, x + dx, z + dz, r)
+	end
+	return ox, oz
+end
+
 local function tickBoss(dt: number)
 	local a = active
 	if not a then
@@ -355,9 +370,9 @@ local function tickBoss(dt: number)
 	if a.chargeDir and t < a.busyUntil then
 		local dir = a.chargeDir.Unit
 		local step = a.def.speed * atk.speedMult * e.slowFactor * dt
-		local HALF = Arena.half()
-		local nx = math.clamp(x + dir.X * step, -HALF + 12, HALF - 12)
-		local nz = math.clamp(z + dir.Z * step, -HALF + 12, HALF - 12)
+		local edge = Arena.half() - 12
+		local nx, nz = stepped(e, x, z, dir.X * step, dir.Z * step)
+		nx, nz = math.clamp(nx, -edge, edge), math.clamp(nz, -edge, edge)
 		face(a, nx, nz, dir)
 		local reach = World.hitRadius(e, Config)
 		for _, v in aliveRobots() do
@@ -392,10 +407,11 @@ local function tickBoss(dt: number)
 	local attackRange = if atk.kind == "flame" then atk.range * 0.8 elseif atk.kind == "smash" then atk.reach + atk.radius else 60
 	if dist > 1 then
 		face(a, x, z, to)
-		if not target or dist > attackRange then
+		if dist > (if target then attackRange else B.idleRange) then
 			-- Nets and traps slow or stop bosses too (slowFactor).
 			local step = math.min(a.def.speed * e.slowFactor * dt, dist)
-			face(a, x + to.Unit.X * step, z + to.Unit.Z * step, to)
+			local nx, nz = stepped(e, x, z, to.Unit.X * step, to.Unit.Z * step)
+			face(a, nx, nz, to)
 		end
 	end
 	if target and dist <= attackRange + World.hitRadius(e, Config) and t >= a.nextAttackAt then

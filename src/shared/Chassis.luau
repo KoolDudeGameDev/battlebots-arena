@@ -62,7 +62,7 @@ local list: { Chassis } = {
 		class = "D",
 		name = "Scorcher",
 		price = 300,
-		hp = 160,
+		hp = 170, -- 160 let a Rookie that backed away beat it (D66, D113)
 		speed = 26,
 		armor = 45,
 		mass = 1.8,
@@ -76,25 +76,25 @@ local list: { Chassis } = {
 		class = "C",
 		name = "Bombard",
 		price = 600,
-		hp = 150, -- D85: 100 -> 150 (Gregory's full buff); it is slow, so it has to survive being caught
+		hp = 120, -- D113 (was 150)
 		speed = 19,
 		firingSpeed = 0.6,
 		mass = 1.1,
 		primary = { kind = "rocket", weapon = "launcher" },
-		tags = { "projectile_primary", "gun_mounts" },
+		tags = { "projectile_primary", "rocket_primary", "gun_mounts" },
 		blurb = "Slow rockets that speed up, blast an area and push robots away.",
 	},
 	-- Bomber (D70): huge and tough, never shoots damage. Nets slow robots down so it
-	-- can get close; Space detonates. After the blast it is small and fast at 25% HP
+	-- can get close; Space detonates. After the blast it is small and fast at 35% HP
 	-- until it heals back to Config.Bomber.rebuildAt, then it is big again.
 	{
 		id = "bomber",
 		class = "C",
 		name = "Bomber",
 		price = 750, -- the most unusual robot to play, so it comes last (D73)
-		hp = 230,
+		hp = 185, -- with the armor still the toughest robot (D113; was 230 + 60)
 		speed = 20,
-		armor = 60,
+		armor = 40,
 		mass = 2.5,
 		size = 1.35,
 		-- The core (D84): fast and small, no armor, and a Scrap Cannon instead of the net.
